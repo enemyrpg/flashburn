@@ -5,6 +5,7 @@ mod fancy_ui;
 mod simple_ui;
 mod targets;
 mod utils;
+pub mod wizard;
 
 use std::{fs::File, sync::Arc};
 

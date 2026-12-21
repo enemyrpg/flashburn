@@ -136,7 +136,8 @@ fn parse_path_is_file(path: PathBuf) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn parse_image_path(p: &str) -> Result<PathBuf, String> {
+/// Clap value parser that accepts only paths to existing files.
+pub fn parse_image_path(p: &str) -> Result<PathBuf, String> {
     parse_path_exists(p).and_then(parse_path_is_file)
 }
 

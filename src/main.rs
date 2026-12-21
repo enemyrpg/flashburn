@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use clap::{CommandFactory as _, Parser};
+use is_terminal::IsTerminal as _;
 use tracing::debug;
 
 use crate::{
-    facade::make_real_facade,
+    facade::{FlashburnFacade, make_real_facade},
     logging::{ErrorContext, crash_and_burn},
     util::runtime::{AsyncRuntime, RemoteSpawn as _},
 };
@@ -23,9 +24,17 @@ mod util;
 #[derive(clap::Parser, Debug)]
 #[command(author, version, about, long_about = None, flatten_help = true)]
 #[command(propagate_version = true)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct Args {
+    /// Image to preselect in the interactive wizard.
+    ///
+    /// Running flashburn without a subcommand opens a full-screen wizard that
+    /// walks you through picking an image and a target disk.
+    #[arg(value_parser = tui::cli::parse_image_path)]
+    pub image: Option<PathBuf>,
+
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -56,33 +65,76 @@ fn main() {
     };
 
     match args.command {
-        Command::Burn(burn_args) => {
-            let state_dir = util::ensure_state_dir().unwrap();
-            let log_paths = logging::LogPaths::init(&state_dir);
-            let error_context = logging::init_logging_parent(&log_paths);
-
-            let log_path = log_paths.main().to_owned();
-            let runtime = AsyncRuntime::start();
-
-            let facade = Arc::new(
-                runtime
-                    .spawn(move || async move { make_real_facade(log_path).await })
-                    .blocking_recv()
-                    .expect("unexpectedly dropped!")
-                    .expect("Failed to initialize backend!"),
-            );
-
-            debug!("Starting primary process");
-            match tui::main(runtime, facade, log_paths.into(), burn_args) {
-                Ok(_) => (),
-                Err(e) => handle_toplevel_error(&error_context, e),
+        None => run_wizard(args.image),
+        Some(Command::Burn(burn_args)) => {
+            let fe = init_frontend();
+            if let Err(e) = tui::main(fe.runtime, fe.facade, fe.log_paths, burn_args) {
+                handle_toplevel_error(&fe.error_context, e);
             }
         }
-        Command::HerderDaemon(args) => {
+        Some(Command::HerderDaemon(args)) => {
             logging::init_logging_child(args.log_file);
             herder_daemon::main();
         }
-        Command::Bench(args) => crate::benchmarking::main(args),
+        Some(Command::Bench(args)) => crate::benchmarking::main(args),
+    }
+}
+
+/// Open the interactive wizard, optionally with `image` already chosen as the
+/// source.
+///
+/// The wizard needs a terminal to draw on, so when stdin is not one this
+/// prints a pointer to the scriptable `burn` subcommand and exits non-zero.
+fn run_wizard(image: Option<PathBuf>) {
+    if !std::io::stdin().is_terminal() {
+        eprintln!(
+            "flashburn: the interactive wizard needs a terminal, but stdin is not one.\n\
+             To burn an image without the wizard, use the `burn` subcommand:\n\
+             \n    flashburn burn <IMAGE> -o <DISK>\n\n\
+             See `flashburn burn --help` for all options."
+        );
+        std::process::exit(2);
+    }
+
+    let fe = init_frontend();
+    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, image) {
+        handle_toplevel_error(&fe.error_context, e);
+    }
+}
+
+/// Everything a frontend process needs: the async runtime, the facade, the
+/// log locations and the context for reporting fatal errors.
+struct Frontend<F> {
+    runtime: AsyncRuntime,
+    facade: Arc<F>,
+    log_paths: Arc<logging::LogPaths>,
+    error_context: Arc<ErrorContext>,
+}
+
+/// Create the state directory, start logging, the async runtime and the
+/// facade.
+fn init_frontend() -> Frontend<impl FlashburnFacade> {
+    let state_dir = util::ensure_state_dir().unwrap();
+    let log_paths = logging::LogPaths::init(&state_dir);
+    let error_context = logging::init_logging_parent(&log_paths);
+
+    let log_path = log_paths.main().to_owned();
+    let runtime = AsyncRuntime::start();
+
+    let facade = Arc::new(
+        runtime
+            .spawn(move || async move { make_real_facade(log_path).await })
+            .blocking_recv()
+            .expect("unexpectedly dropped!")
+            .expect("Failed to initialize backend!"),
+    );
+
+    debug!("Starting primary process");
+    Frontend {
+        runtime,
+        facade,
+        log_paths: log_paths.into(),
+        error_context,
     }
 }
 
