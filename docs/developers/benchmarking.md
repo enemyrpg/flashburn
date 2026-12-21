@@ -12,7 +12,7 @@ To compare hashing performance between two different versions, for example, you 
 
 ```sh
 hyperfine \
-    -L impl ./flashburn-0.5.0-rc.2,./flashburn-iog \
+    -L impl ./flashburn-0.1.0,./flashburn-iog \
     '{impl} bench run hash 2023-05-03-raspios-buster-armhf-lite.img.xz -a sha256 -z xz'
 ```
 
