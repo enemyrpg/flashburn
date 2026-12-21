@@ -34,7 +34,7 @@ that do something right now.
 
 Choosing an image moves you on to Drive, and choosing a drive to Options, but
 you can visit the sections in any order with `Tab` or by clicking a card.
-Burn is a dashed outline until all three are in order; pressing it anyway
+Burn is a dim outline until all three are in order; pressing it anyway
 tells you what is missing and takes you there. Once everything is in place it
 turns into a solid block whose edges follow the cards' border lines. During a write it becomes a box showing the
 progress, and ends green with "Done" or red with "Failed".
@@ -66,9 +66,9 @@ drives are examples, and what plain text cannot show is described underneath.
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
-┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ─────────────────────────────────────────────────────────────── │
-╎           Burn           ╎ │ ✓ ISO image, 65.5 KB, not compressed                            │
-└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │ ✓ SHA-256 found in SHA256SUMS, verified before writing          │
+╭──────────────────────────╮ │ ─────────────────────────────────────────────────────────────── │
+│           Burn           │ │ ✓ ISO image, 65.5 KB, not compressed                            │
+╰──────────────────────────╯ │ ✓ SHA-256 found in SHA256SUMS, verified before writing          │
                              ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ move   Enter open/select   Bksp up   / filter/path   . hidden   Tab section   b burn
 ```
@@ -105,11 +105,11 @@ folder or picks that file.
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
-                             │ ┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │
-                             │ ╎ 1 internal drive hidden · press a to show                   ╎ │
-┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │
-╎           Burn           ╎ │ ─────────────────────────────────────────────────────────────── │
-└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │ ! Burning erases everything on the chosen drive.                │
+                             │ ╭─────────────────────────────────────────────────────────────╮ │
+                             │ │ 1 internal drive hidden · press a to show                   │ │
+╭──────────────────────────╮ │ ╰─────────────────────────────────────────────────────────────╯ │
+│           Burn           │ │ ─────────────────────────────────────────────────────────────── │
+╰──────────────────────────╯ │ ! Burning erases everything on the chosen drive.                │
                              ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ move   Enter choose   a all drives   Tab section   b burn
 ```
@@ -309,7 +309,7 @@ Below 80 by 22 the sidebar shrinks to one line per card above the panel:
  ● 1  IMAGE  Choose an image · /home/user/Downloads
  ○ 2  DRIVE  Not selected · Looking for drives…
  ○ 3  OPTIONS  Defaults · Checksum, compression, root
-                            [ Burn ]
+│                             Burn                             │
 ╭──────────────────────────────────────────────────────────────╮
 │ Image                                                6 items │
 │ ╭──────────────────────────────────────────────────────────╮ │

@@ -77,7 +77,7 @@ impl Card {
 /// How the Burn button looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BurnButton {
-    /// Something is still missing: a dim dashed box.
+    /// Something is still missing: a dim box with the outline of the cards.
     Disabled {
         /// Whether the button has the keyboard focus.
         focused: bool,
@@ -236,21 +236,27 @@ fn render_burn(frame: &mut Frame, area: Rect, burn: &BurnButton) {
             render_solid_button(frame, area, &focus("Burn ↵", *focused));
         }
         BurnButton::Disabled { focused } => {
-            let label = ellipsize_end(&focus("Burn", *focused), room);
+            // The same outline as an inactive card, with a dim label.
+            let label = Line::styled(ellipsize_end(&focus("Burn", *focused), room), theme::dim());
             if boxed {
                 render_boxed_label(
                     frame,
                     area,
-                    BorderType::LightDoubleDashed,
+                    BorderType::Rounded,
                     theme::border(*focused),
-                    Line::styled(label, theme::dim()),
+                    label,
                 );
             } else {
-                frame.render_widget(
-                    Paragraph::new(Line::styled(format!("[ {label} ]"), theme::dim()))
-                        .alignment(Alignment::Center),
-                    area,
-                );
+                // One row: only the sides of the outline fit.
+                let side = Span::styled("│", theme::border(*focused));
+                let edge = |x: u16| Rect {
+                    x,
+                    width: 1,
+                    ..area
+                };
+                frame.render_widget(Paragraph::new(label).alignment(Alignment::Center), area);
+                frame.render_widget(Paragraph::new(side.clone()), edge(area.x));
+                frame.render_widget(Paragraph::new(side), edge(area.right().saturating_sub(1)));
             }
         }
         BurnButton::Burning(_) | BurnButton::Done | BurnButton::Failed => {

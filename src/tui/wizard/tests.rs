@@ -1488,7 +1488,7 @@ fn burn_button_looks_disabled_until_everything_is_in_place() {
     let terminal = draw_terminal(&mut state, WIDTH, HEIGHT);
     let lines = screen_lines(&terminal);
     let y = lines.iter().position(|l| l.contains("Burn")).unwrap();
-    assert!(lines[y].starts_with('╎'), "{}", lines[y]);
+    assert!(lines[y].starts_with('│'), "{}", lines[y]);
     let x = lines[y]
         .find("Burn")
         .map(|b| text_width(&lines[y][..b]))
@@ -1574,13 +1574,13 @@ fn burn_area_lines_up_with_the_cards_in_every_state() {
     for (width, height) in [(WIDTH, HEIGHT), (80, 22), (64, 20)] {
         let compact = width < 80 || height < 22;
 
-        // Disabled: a dim dashed box.
+        // Disabled: a dim box with the outline of the cards.
         let mut state = on_options(&dir, "debian.iso");
         let (burn, lines, terminal) = check("disabled", width, height, &mut state, None);
         let middle = burn.y + burn.height / 2;
         assert!(lines[middle as usize].contains("Burn"));
         if !compact {
-            assert_eq!(terminal.backend().buffer()[(burn.x, burn.y)].symbol(), "┌");
+            assert_eq!(terminal.backend().buffer()[(burn.x, burn.y)].symbol(), "╭");
         }
         let cell = &terminal.backend().buffer()[(burn.x + burn.width / 2, middle)];
         assert!(
@@ -1736,6 +1736,88 @@ fn ready_burn_button_is_drawn_inside_the_line_of_the_card_borders() {
             .contains(Modifier::REVERSED)
     );
     theme::set_color_enabled(true);
+}
+
+#[test]
+fn disabled_burn_button_has_the_outline_of_an_inactive_card() {
+    theme::set_color_enabled(true);
+    let dir = TempDir::populated();
+    // No checksum decided yet, so Burn is disabled.
+    let mut state = on_options(&dir, "debian.iso");
+
+    let terminal = draw_terminal(&mut state, 80, 24);
+    let lines = screen_lines(&terminal);
+    let areas = state.sidebar_areas();
+    let burn = areas.burn;
+    let rows: Vec<String> = (burn.top()..burn.bottom())
+        .map(|y| lines[y as usize].chars().take(28).collect())
+        .collect();
+    // Rounded corners and plain lines, exactly like the cards: no dashes.
+    assert_eq!(
+        rows,
+        [
+            "╭──────────────────────────╮",
+            "│           Burn           │",
+            "╰──────────────────────────╯",
+        ]
+    );
+
+    // Border and label are dim like an inactive card's border, not bold,
+    // not solid, and in no colour.
+    let buffer = terminal.backend().buffer();
+    let inactive_card = areas.cards[0];
+    let card_corner = &buffer[(inactive_card.x, inactive_card.y)];
+    assert_eq!(card_corner.symbol(), "╭");
+    for y in burn.top()..burn.bottom() {
+        for x in burn.left()..burn.right() {
+            let cell = &buffer[(x, y)];
+            if cell.symbol() == " " {
+                continue;
+            }
+            assert_eq!(cell.modifier, card_corner.modifier, "({x}, {y})");
+            assert_eq!(cell.modifier, Modifier::DIM, "({x}, {y})");
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "({x}, {y})"
+            );
+        }
+    }
+
+    // With the keyboard focus on it, the border takes the accent colour and
+    // the label says so without relying on colour.
+    press(&mut state, &[KeyCode::Up, KeyCode::Tab]);
+    assert!(state.burn_is_focused());
+    let terminal = draw_terminal(&mut state, 80, 24);
+    let lines = screen_lines(&terminal);
+    let middle: String = lines[(burn.y + 1) as usize].chars().take(28).collect();
+    assert_eq!(middle, "│         > Burn <         │");
+    assert_eq!(
+        terminal.backend().buffer()[(burn.x, burn.y)].fg,
+        Color::Yellow
+    );
+
+    // Collapsed sidebar: one row, so only the sides of the outline.
+    let mut state = on_options(&dir, "debian.iso");
+    let lines = draw_at(&mut state, 64, 20);
+    let burn = state.sidebar_areas().burn;
+    assert_eq!(burn.height, 1);
+    let row = &lines[burn.y as usize];
+    assert!(row.starts_with("│ ") && row.ends_with(" │"), "{row}");
+    assert_eq!(text_width(row), 64, "{row}");
+    assert_eq!(row.trim_matches(['│', ' ']), "Burn");
+
+    // The hint about hidden internal drives shares the outline of the drive
+    // cards above it.
+    let mut state = on_drive(&dir, "debian.iso");
+    let text = draw_at(&mut state, 80, 24).join("\n");
+    assert!(
+        text.contains("│ ╭") && text.contains("1 internal drive hidden"),
+        "{text}"
+    );
+    for dashed in ['┌', '┐', '└', '┘', '╌', '╎'] {
+        assert!(!text.contains(dashed), "{dashed} in\n{text}");
+    }
 }
 
 #[test]

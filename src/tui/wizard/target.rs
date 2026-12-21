@@ -311,7 +311,8 @@ impl TargetScreen {
         }
     }
 
-    /// Draw the dashed box that says how many internal drives are hidden.
+    /// Draw the dim box that says how many internal drives are hidden. It
+    /// has the same rounded outline as the drive cards above it.
     fn render_toggle(&mut self, frame: &mut Frame, area: Rect, internal: usize) {
         self.toggle_area = area;
         if area.height == 0 {
@@ -330,7 +331,7 @@ impl TargetScreen {
             )
         };
         let block = Block::bordered()
-            .border_type(BorderType::LightDoubleDashed)
+            .border_type(BorderType::Rounded)
             .border_style(theme::dim());
         let inner = block.inner(area);
         frame.render_widget(block, area);

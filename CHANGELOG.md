@@ -22,7 +22,7 @@ Forked from Caligula 0.5.0-rc.2. Compared with it:
     drives only on request.
   - **Options**: compression, checksum, checksum file, what the hash is of,
     and root escalation, each mapping onto an existing `burn` option.
-  - **Burn**: a dashed outline until everything is in order (it says what
+  - **Burn**: a dim outline until everything is in order (it says what
     is missing), a solid block when ready, and a box showing progress, "Done"
     or "Failed" during and after a write. It always lines up with the cards. It is refused when an uncompressed image is larger than the
     drive.
