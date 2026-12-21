@@ -21,7 +21,7 @@ const REFRESH_PERIOD: Duration = Duration::from_millis(100);
 
 pub struct Params<'a, B, T>
 where
-    B: Backend + 'a,
+    B: Backend<Error = std::io::Error> + 'a,
     T: Stream<Item = std::io::Result<crossterm::event::Event>> + Send + 'static,
 {
     pub terminal: &'a mut Terminal<B>,
@@ -35,7 +35,7 @@ where
 #[tracing::instrument(skip_all)]
 pub fn run<'a, B, T>(runtime: impl RemoteSpawn, params: Params<'a, B, T>)
 where
-    B: Backend,
+    B: Backend<Error = std::io::Error>,
     T: Stream<Item = std::io::Result<crossterm::event::Event>> + Send + 'static,
 {
     let (tx, mut rx) = mpsc::channel(128);
@@ -85,7 +85,7 @@ fn create_event_stream<'a>(
 ///
 /// Panics if the terminal somehow can't be written to.
 fn draw_loop(
-    terminal: &mut Terminal<impl Backend>,
+    terminal: &mut Terminal<impl Backend<Error = std::io::Error>>,
     mut state: State,
     events: impl IntoIterator<Item = UIEvent>,
     child: Watch<WVState>,

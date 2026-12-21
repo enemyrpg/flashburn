@@ -69,7 +69,7 @@ fn centered_rect(r: Rect, w: u16, h: u16) -> Rect {
 pub fn draw(
     state: &mut State,
     child: &WVState,
-    terminal: &mut Terminal<impl ratatui::backend::Backend>,
+    terminal: &mut Terminal<impl ratatui::backend::Backend<Error = std::io::Error>>,
     log_paths: &LogPaths,
 ) -> std::io::Result<()> {
     terminal.autoresize()?;
@@ -98,7 +98,7 @@ pub fn draw(
     };
 
     terminal.draw(|f| {
-        let layout = ComputedLayout::from(f.size());
+        let layout = ComputedLayout::from(f.area());
 
         f.render_widget(progress_bar.render(), layout.progress);
         f.render_stateful_widget(speed_chart, layout.graph, &mut state.graph_state);
