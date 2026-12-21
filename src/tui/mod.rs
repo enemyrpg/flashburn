@@ -65,6 +65,7 @@ pub fn main(
                 child_state,
                 terminal_events: crossterm::event::EventStream::new(),
                 log_paths: &log_paths,
+                header: None,
             },
         );
     } else {
