@@ -14,7 +14,7 @@ tools_dir = Path(__file__).resolve().parent
 
 def arg_parser():
     parser = argparse.ArgumentParser(
-        description="Caligula AUR packaging script",
+        description="flashburn AUR packaging script",
     )
 
     parser.add_argument(
@@ -53,9 +53,9 @@ def main():
         shutil.rmtree(c)
 
     # TODO: make a non-bin PKGBUILD and run that too
-    write_bin_pkgbuild(args, out_dir / "caligula-bin", "caligula-bin")
-    run_makepkg(out_dir / "caligula-bin")
-    test_caligula()
+    write_bin_pkgbuild(args, out_dir / "flashburn-bin", "flashburn-bin")
+    run_makepkg(out_dir / "flashburn-bin")
+    test_flashburn()
 
 
 def write_bin_pkgbuild(args, out_dir: Path, target_name: str):
@@ -91,9 +91,9 @@ def run_makepkg(pkgbuild_dir: Path, makepkguser="user"):
     )
 
 
-def test_caligula():
-    logging.info("Testing if we can run caligula")
-    run_shell("caligula --version")
+def test_flashburn():
+    logging.info("Testing if we can run flashburn")
+    run_shell("flashburn --version")
 
 
 def run_shell(cmd: str, cwd: Optional[str] = None):

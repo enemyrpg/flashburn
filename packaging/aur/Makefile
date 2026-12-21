@@ -1,3 +1,3 @@
 .PHONY: dockerimage
 dockerimage: dockerenv
-	docker build -t caligula-aur-packager $<
+	docker build -t flashburn-aur-packager $<
