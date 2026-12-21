@@ -373,7 +373,16 @@ fn start_writing<R: RemoteSpawn, F: FlashburnFacade>(
         Ok(EscalationMethod::Sudo) => {
             escalate_in_place(runtime, facade, state_dir, state, session, plan, device)
         }
-        Ok(method) => escalate_on_terminal(runtime, facade, state, session, plan, device, method),
+        Ok(method) => escalate_on_terminal(
+            runtime,
+            facade,
+            state,
+            session,
+            plan,
+            device,
+            method,
+            HandOver::TerminalOnly,
+        ),
     }
 }
 
@@ -407,8 +416,17 @@ fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
     let server = match server {
         Ok(server) => server,
         Err(error) => {
-            state.report_start_failure(format!("cannot set up the password prompt: {error}"));
-            return Ok(Start::NotStarted);
+            tracing::warn!("cannot set up the askpass helper: {error}");
+            return escalate_on_terminal(
+                runtime,
+                facade,
+                state,
+                session,
+                plan,
+                device,
+                EscalationMethod::Sudo,
+                HandOver::PopUpUnavailable,
+            );
         }
     };
 
@@ -435,10 +453,13 @@ fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
         Quit,
     }
 
+    let fallback_device = device.clone();
     state.begin_escalation(device);
     // The request `sudo` is waiting on, and whether the user has given up.
     let mut pending: Option<AskpassRequest> = None;
     let mut cancelled = false;
+    // Whether sudo ever asked the helper for a password.
+    let mut asked = false;
     let live = session.live();
 
     let waited = loop {
@@ -487,6 +508,7 @@ fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
                 request.answer(AskpassReply::Cancel);
             } else {
                 tracing::debug!("sudo asks for a password");
+                asked = true;
                 pending = Some(request);
                 state.password_requested();
             }
@@ -520,14 +542,34 @@ fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
                 "sudo did not start the writer: {message}"
             );
             drop_escalation(runtime, facade);
-            if cancelled {
-                state.set_notice("Cancelled. Nothing was written.");
-            } else if attempts > 0 {
-                state.report_start_failure("sudo did not accept the password".into());
-            } else {
-                state.report_start_failure(format!("sudo could not be used ({message})"));
+            match after_sudo_failure(cancelled, asked, attempts) {
+                AfterFailure::Cancelled => {
+                    state.set_notice("Cancelled. Nothing was written.");
+                    Start::NotStarted
+                }
+                AfterFailure::WrongPassword => {
+                    state.report_start_failure("sudo did not accept the password".into());
+                    Start::NotStarted
+                }
+                AfterFailure::Unanswered => {
+                    state.report_start_failure(format!("sudo gave up ({message})"));
+                    Start::NotStarted
+                }
+                // sudo failed without ever asking the helper: most likely it
+                // cannot use one here. Let it ask on the terminal instead.
+                AfterFailure::FallBack => {
+                    return escalate_on_terminal(
+                        runtime,
+                        facade,
+                        state,
+                        session,
+                        plan,
+                        fallback_device,
+                        EscalationMethod::Sudo,
+                        HandOver::PopUpUnavailable,
+                    );
+                }
             }
-            Start::NotStarted
         }
         Waited::Quit => {
             drop_escalation(runtime, facade);
@@ -536,12 +578,54 @@ fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
     })
 }
 
+/// What to do after `sudo -A` failed to start the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterFailure {
+    /// The user cancelled; say so and carry on.
+    Cancelled,
+    /// At least one password was handed over and sudo still gave up.
+    WrongPassword,
+    /// sudo asked, and gave up without getting an answer.
+    Unanswered,
+    /// sudo never asked the helper at all, so the helper is probably of no
+    /// use to it: let it prompt on the terminal instead.
+    FallBack,
+}
+
+/// Decide what a failure of `sudo -A` means.
+///
+/// `cancelled` says whether the user gave up, `asked` whether sudo ever
+/// asked the helper for a password, and `attempts` how many passwords it was
+/// given. Only a failure that has nothing to do with the user's answers
+/// leads to the terminal prompt: a wrong password or a cancel never does.
+fn after_sudo_failure(cancelled: bool, asked: bool, attempts: u32) -> AfterFailure {
+    if cancelled {
+        AfterFailure::Cancelled
+    } else if attempts > 0 {
+        AfterFailure::WrongPassword
+    } else if asked {
+        AfterFailure::Unanswered
+    } else {
+        AfterFailure::FallBack
+    }
+}
+
+/// Why the wizard hands the terminal over for a password prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandOver {
+    /// The tool has no way of asking other than on the terminal.
+    TerminalOnly,
+    /// sudo could not use the wizard's own password pop-up.
+    PopUpUnavailable,
+}
+
 /// Become root with a tool that can only prompt on the terminal (doas, su,
 /// run0), then start the write.
 ///
 /// The wizard lets go of the screen for the prompt and takes it back
 /// afterwards. The "Erase this drive?" confirmation was the consent, so the
 /// user is not asked again whether to escalate.
+#[allow(clippy::too_many_arguments)]
 fn escalate_on_terminal<R: RemoteSpawn, F: FlashburnFacade>(
     runtime: &R,
     facade: &Arc<F>,
@@ -550,12 +634,20 @@ fn escalate_on_terminal<R: RemoteSpawn, F: FlashburnFacade>(
     plan: &BurnPlan,
     device: String,
     method: EscalationMethod,
+    why: HandOver,
 ) -> anyhow::Result<Start> {
     session.suspend();
-    eprintln!(
-        "flashburn left its screen because {method} can only ask for your password here.\n\
-         It needs root to write to {device}. The screen comes back afterwards.\n"
-    );
+    match why {
+        HandOver::TerminalOnly => eprintln!(
+            "flashburn left its screen because {method} can only ask for your password here.\n\
+             It needs root to write to {device}. The screen comes back afterwards.\n"
+        ),
+        HandOver::PopUpUnavailable => eprintln!(
+            "flashburn left its screen because {method} could not use its password pop-up.\n\
+             {method} will ask here instead. It needs root to write to {device}. The screen \
+             comes back afterwards.\n"
+        ),
+    }
 
     let result = facade
         .clone()
@@ -733,4 +825,39 @@ where
     }
 
     Ok(LoopExit::Quit)
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::{AfterFailure, after_sudo_failure};
+
+    #[test]
+    fn only_a_sudo_that_never_asked_falls_back_to_the_terminal() {
+        // sudo failed before asking for anything: it cannot use the helper.
+        assert_eq!(after_sudo_failure(false, false, 0), AfterFailure::FallBack);
+
+        // A wrong password is the user's to fix, not a reason to prompt
+        // somewhere else.
+        assert_eq!(
+            after_sudo_failure(false, true, 1),
+            AfterFailure::WrongPassword
+        );
+        assert_eq!(
+            after_sudo_failure(false, true, 3),
+            AfterFailure::WrongPassword
+        );
+
+        // Neither is a cancel, whenever it happened.
+        for asked in [false, true] {
+            for attempts in [0, 1, 3] {
+                assert_eq!(
+                    after_sudo_failure(true, asked, attempts),
+                    AfterFailure::Cancelled
+                );
+            }
+        }
+
+        // sudo asked and then gave up on its own.
+        assert_eq!(after_sudo_failure(false, true, 0), AfterFailure::Unanswered);
+    }
 }

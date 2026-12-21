@@ -39,8 +39,10 @@ Forked from Caligula 0.5.0-rc.2. Compared with it:
   leaving the screen for a terminal prompt. It runs `sudo -A` with itself as
   the askpass helper over a private socket; the password is masked, kept in
   memory that is wiped afterwards and never logged. If `sudo` needs no
-  password, nothing is asked. With `doas`, `run0` or `su` the screen is
-  handed over for their prompt and taken back.
+  password, nothing is asked. With `doas`, `run0` or `su`, or a `sudo` that
+  cannot use the pop-up, the screen is handed over for their prompt and
+  taken back.
+- A run removes its temporary state directory on exit if it is empty.
 - Mouse support in the wizard: clicking cards, rows, drives, option values
   and buttons, and scrolling lists with the wheel.
 - The wizard uses the terminal's own colours only (default foreground and

@@ -91,7 +91,9 @@ fn main() {
         None => run_wizard(args.image),
         Some(Command::Burn(burn_args)) => {
             let fe = init_frontend();
-            if let Err(e) = tui::main(fe.runtime, fe.facade, fe.log_paths, burn_args) {
+            let result = tui::main(fe.runtime, fe.facade, fe.log_paths, burn_args);
+            remove_state_dir_if_empty(&fe.state_dir);
+            if let Err(e) = result {
                 handle_toplevel_error(&fe.error_context, e);
             }
         }
@@ -125,9 +127,21 @@ fn run_wizard(image: Option<PathBuf>) {
     }
 
     let fe = init_frontend();
-    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, fe.log_paths, fe.state_dir, image) {
+    let state_dir = fe.state_dir.clone();
+    let result = tui::wizard::main(fe.runtime, fe.facade, fe.log_paths, fe.state_dir, image);
+    remove_state_dir_if_empty(&state_dir);
+    if let Err(e) = result {
         handle_toplevel_error(&fe.error_context, e);
     }
+}
+
+/// Remove this run's private directory if nothing was left in it.
+///
+/// Release builds keep their log file there, so for them the directory
+/// stays. Anything other than an empty directory is left alone.
+fn remove_state_dir_if_empty(state_dir: &std::path::Path) {
+    // `remove_dir` only ever removes an empty directory.
+    std::fs::remove_dir(state_dir).ok();
 }
 
 /// Everything a frontend process needs: the async runtime, the facade, the

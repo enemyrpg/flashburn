@@ -258,7 +258,10 @@ used by the wizard.
 
 If there is no `sudo`, flashburn falls back to `doas`, `run0` or `su`. They
 can only ask for a password on the terminal itself, so flashburn leaves its
-screen for the prompt, says why, and comes back afterwards.
+screen for the prompt, says why, and comes back afterwards. The same happens
+if your `sudo` cannot use the pop-up (for instance one built without askpass
+support): it then asks on the terminal as usual. A wrong password or a cancel
+in the pop-up never does this.
 
 ### Progress
 
