@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use futures::StreamExt;
 use tokio::task::JoinHandle;
@@ -13,8 +16,14 @@ use crate::{
         workflow::hash::{self, HashWorkflow, HashingState},
     },
     herder_api::HerderService,
-    util::stdiomux,
+    util::{
+        device::{WriteTarget, enumerate_devices},
+        stdiomux,
+    },
 };
+
+/// How often [`DiskWatcher::watch_disks`] re-reads the list of disks.
+const DISK_POLL_PERIOD: Duration = Duration::from_secs(1);
 
 /// Actual FlashburnFacade implementation used by Flashburn.
 pub struct FacadeImpl {
@@ -145,10 +154,30 @@ impl Escalator for FacadeImpl {
 
 impl DiskWatcher for FacadeImpl {
     fn watch_disks(&self) -> Watch<DiskList> {
-        unimplemented!(
-            "Until this is implemented, for testing purposes, you may replace this with test \
-             values."
-        )
+        let (tx, rx) = tokio::sync::watch::channel(DiskList::loading_placeholder());
+
+        // There is no hotplug event source yet, so poll. Enumeration only
+        // reads a handful of small sysfs files, which is cheap enough to do
+        // inline at this interval.
+        tokio::task::spawn_local(async move {
+            let mut interval = tokio::time::interval(DISK_POLL_PERIOD);
+            while !tx.is_closed() {
+                interval.tick().await;
+
+                let mut disks: Vec<WriteTarget> = enumerate_devices().collect();
+                disks.sort();
+
+                tx.send_if_modified(|list| {
+                    if !list.loading() && list.disks() == disks {
+                        return false;
+                    }
+                    *list = DiskList::loaded(disks);
+                    true
+                });
+            }
+        });
+
+        Watch { rx }
     }
 }
 

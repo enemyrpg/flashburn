@@ -59,7 +59,9 @@ pub trait DiskWatcher {
     ///
     /// Although this returns a handle immediately, the initial results may take
     /// a while to load.
-    #[expect(unused, reason = "Stub interface created for later use.")]
+    ///
+    /// Must be called from inside the async runtime, because it spawns the
+    /// background task that keeps the list up to date.
     fn watch_disks(&self) -> watch::Watch<DiskList>;
 }
 
