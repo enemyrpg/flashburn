@@ -54,6 +54,27 @@ impl EscalationMethod {
         }
     }
 
+    /// Wrap `cmd` to run as root through `sudo -A`, which gets the password
+    /// from the program `askpass` instead of prompting on the terminal.
+    ///
+    /// The user's own `SUDO_ASKPASS`, if any, is overridden for this one
+    /// command.
+    pub fn wrap_command_sudo_askpass(cmd: &Command, askpass: &std::path::Path) -> Command<'static> {
+        Command {
+            envs: vec![(
+                "SUDO_ASKPASS".into(),
+                askpass.to_string_lossy().into_owned().into(),
+            )],
+            proc: "sudo".into(),
+            args: vec![
+                "-A".into(),
+                "sh".into(),
+                "-c".into(),
+                cmd.to_string().into(),
+            ],
+        }
+    }
+
     pub fn wrap_command(&self, cmd: &Command) -> Command<'_> {
         let raw = cmd.to_string();
 
@@ -176,6 +197,29 @@ mod tests {
             result.to_string(),
             "sudo sh -c 'asdf=foo some/proc two --three '\\''\"four\"'\\'''"
         )
+    }
+
+    #[test]
+    fn test_sudo_askpass() {
+        let inner = get_test_command();
+        let result = EscalationMethod::wrap_command_sudo_askpass(
+            &inner,
+            std::path::Path::new("/run/user/1000/ask pass"),
+        );
+
+        // sudo is told to use an askpass helper, and runs the same shell
+        // command as plain sudo would.
+        assert_eq!(result.proc, "sudo");
+        assert_eq!(result.args[..3], ["-A", "sh", "-c"]);
+        assert_eq!(result.args[3], inner.to_string());
+        assert_eq!(result.args.len(), 4);
+
+        // The helper is named in the environment of sudo itself.
+        let process = std::process::Command::from(result);
+        assert_eq!(process.get_program(), "sudo");
+        assert!(process.get_envs().any(|(k, v)| {
+            k == "SUDO_ASKPASS" && v == Some(std::ffi::OsStr::new("/run/user/1000/ask pass"))
+        }));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 #![allow(unused)]
+pub mod askpass;
 #[cfg(target_os = "macos")]
 mod darwin;
 mod unix;
@@ -20,15 +21,32 @@ pub enum EscalationError {
     MacOSDenial,
 }
 
+/// How to become root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Escalation {
+    /// With whichever tool is found first, letting it prompt on the
+    /// terminal if it needs a password.
+    Detect,
+    /// With `sudo -A`, which asks the given program for the password instead
+    /// of prompting on the terminal.
+    SudoAskpass(std::path::PathBuf),
+}
+
 pub async fn run_escalate(
     cmd: &Command<'_>,
+    how: &Escalation,
     modify: impl FnOnce(&mut tokio::process::Command),
 ) -> Result<tokio::process::Child, EscalationError> {
     #[cfg(target_os = "linux")]
     {
         use self::unix::EscalationMethod;
 
-        let mut cmd: tokio::process::Command = EscalationMethod::detect()?.wrap_command(cmd).into();
+        let mut cmd: tokio::process::Command = match how {
+            Escalation::Detect => EscalationMethod::detect()?.wrap_command(cmd).into(),
+            Escalation::SudoAskpass(helper) => {
+                EscalationMethod::wrap_command_sudo_askpass(cmd, helper).into()
+            }
+        };
         modify(&mut cmd);
         cmd.spawn().map_err(EscalationError::SpawnFailure)
     }

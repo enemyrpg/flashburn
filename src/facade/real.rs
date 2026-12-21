@@ -11,7 +11,7 @@ use crate::{
         DiskList, DiskWatcher, Escalator, FileAnalyzer, Orchestrator, WVState, WriteVerifyWorkflow,
         analyze_input::FileAnalysis,
         child::{ChildHerderClient, SpawnDaemonError},
-        escalation::EscalationMethod,
+        escalation::{Escalation, EscalationMethod},
         watch::Watch,
         workflow::hash::{self, HashWorkflow, HashingState},
     },
@@ -55,7 +55,7 @@ impl Inner {
 
 impl FacadeImpl {
     pub async fn new(log_path: String) -> Result<Self, SpawnDaemonError> {
-        let (client, driver) = super::child::spawn(log_path.clone(), false).await?;
+        let (client, driver) = super::child::spawn(log_path.clone(), None).await?;
         let driver = tokio::task::spawn_local(driver);
 
         Ok(Self {
@@ -132,13 +132,38 @@ impl Escalator for FacadeImpl {
             return Ok(());
         }
 
-        let (client, driver) = super::child::spawn(inner.log_path.clone(), true).await?;
+        let (client, driver) =
+            super::child::spawn(inner.log_path.clone(), Some(Escalation::Detect)).await?;
         let driver = tokio::task::spawn_local(driver);
         inner.escalated_child = Some(SpawnedChild {
             client,
             _driver: driver,
         });
         Ok(())
+    }
+
+    async fn escalate_with_askpass(&self, askpass: PathBuf) -> Result<(), SpawnDaemonError> {
+        let mut inner = self.inner.lock().await;
+        if inner.escalated_child.is_some() {
+            return Ok(());
+        }
+
+        let (client, driver) = super::child::spawn(
+            inner.log_path.clone(),
+            Some(Escalation::SudoAskpass(askpass)),
+        )
+        .await?;
+        let driver = tokio::task::spawn_local(driver);
+        inner.escalated_child = Some(SpawnedChild {
+            client,
+            _driver: driver,
+        });
+        Ok(())
+    }
+
+    async fn drop_escalation(&self) {
+        // Dropping the child closes its pipes and kills it.
+        self.inner.lock().await.escalated_child = None;
     }
 
     fn is_escalated(&self) -> bool {

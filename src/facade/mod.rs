@@ -7,6 +7,7 @@ pub use self::{
     child::SpawnDaemonError,
     disks::DiskList,
     escalation::EscalationMethod,
+    escalation::askpass,
     workflow::{
         Orchestrator, OrchestratorExt,
         write_verify::{WVState, WriteVerifyWorkflow, WriteVerifyWorkflowError},
@@ -98,6 +99,20 @@ pub trait Escalator {
     /// If your requested method involves the terminal, you should switch back
     /// to the non-alternate screen before calling this.
     async fn escalate(&self, method: Option<EscalationMethod>) -> Result<(), SpawnDaemonError>;
+
+    /// Like [`Escalator::escalate`], but always through `sudo -A`, which
+    /// asks the program `askpass` for the password instead of prompting on
+    /// the terminal.
+    ///
+    /// This returns as soon as `sudo` has been started, before it has asked
+    /// for or checked any password. Whether it worked shows when the first
+    /// workflow is started; if that fails, call
+    /// [`Escalator::drop_escalation`] before trying again.
+    async fn escalate_with_askpass(&self, askpass: PathBuf) -> Result<(), SpawnDaemonError>;
+
+    /// Forget the escalated child process, stopping it if it is running.
+    /// Workflows go back to running at our own permission level.
+    async fn drop_escalation(&self);
 
     /// Returns whether or not we have a child process running as root.
     #[expect(unused, reason = "Stub interface created for later use.")]

@@ -56,6 +56,24 @@ pub enum Command {
     /// interface for anything.
     #[command(name = "_herder", hide = true)]
     HerderDaemon(HerderDaemonArgs),
+
+    /// INTERNAL ONLY!
+    ///
+    /// The program `sudo -A` runs to get a password: it asks the flashburn
+    /// process that started `sudo`, over a private socket, and prints the
+    /// answer. Do NOT rely on this interface for anything.
+    #[command(name = "_askpass", hide = true)]
+    Askpass(AskpassArgs),
+}
+
+#[derive(clap::Parser, Debug)]
+pub struct AskpassArgs {
+    /// The socket the parent flashburn process listens on.
+    #[arg(long)]
+    socket: PathBuf,
+
+    /// The prompt `sudo` wants shown.
+    prompt: Vec<String>,
 }
 
 #[derive(clap::Parser, Debug)]
@@ -82,6 +100,11 @@ fn main() {
             herder_daemon::main();
         }
         Some(Command::Bench(args)) => crate::benchmarking::main(args),
+        // No logging here: this mode handles a password.
+        Some(Command::Askpass(args)) => std::process::exit(facade::askpass::helper_main(
+            &args.socket,
+            &args.prompt.join(" "),
+        )),
     }
 }
 
@@ -102,7 +125,7 @@ fn run_wizard(image: Option<PathBuf>) {
     }
 
     let fe = init_frontend();
-    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, fe.log_paths, image) {
+    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, fe.log_paths, fe.state_dir, image) {
         handle_toplevel_error(&fe.error_context, e);
     }
 }
@@ -113,6 +136,8 @@ struct Frontend<F> {
     runtime: AsyncRuntime,
     facade: Arc<F>,
     log_paths: Arc<logging::LogPaths>,
+    /// Private directory for this run's files.
+    state_dir: PathBuf,
     error_context: Arc<ErrorContext>,
 }
 
@@ -139,6 +164,7 @@ fn init_frontend() -> Frontend<impl FlashburnFacade> {
         runtime,
         facade,
         log_paths: log_paths.into(),
+        state_dir,
         error_context,
     }
 }

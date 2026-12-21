@@ -4,7 +4,7 @@ use bytes::Bytes;
 use futures::{FutureExt as _, stream::BoxStream};
 use tokio::{process::Child, try_join};
 
-use super::escalation::{EscalationError, run_escalate};
+use super::escalation::{Escalation, EscalationError, run_escalate};
 use crate::{
     herder_api::{
         HerderAction, HerderResponse, HerderService, client::HerderClient, error::LayerError,
@@ -39,7 +39,7 @@ impl PartialEq for SpawnDaemonError {
 #[tracing::instrument]
 pub async fn spawn(
     log_path: String,
-    escalated: bool,
+    escalation: Option<Escalation>,
 ) -> Result<
     (
         ChildHerderClient,
@@ -62,11 +62,11 @@ pub async fn spawn(
             .stderr(Stdio::piped());
     }
 
-    let mut child = match escalated {
-        true => run_escalate(&cmd, modify_cmd)
+    let mut child = match &escalation {
+        Some(how) => run_escalate(&cmd, how, modify_cmd)
             .await
             .map_err(SpawnDaemonError::Escalation)?,
-        false => {
+        None => {
             let mut c = tokio::process::Command::from(cmd);
             modify_cmd(&mut c);
             c.spawn().map_err(SpawnDaemonError::Standard)?

@@ -70,6 +70,7 @@ uname = "0.1.1"
 unicode-width = "0.2.0"
 which = "6.0.3"
 xz2 = { version = "0.1.7", features = ["static"] }
+zeroize = "1"
 
 [dev-dependencies]
 approx = "0.5.1"
