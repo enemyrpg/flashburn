@@ -34,8 +34,10 @@ that do something right now.
 
 Choosing an image moves you on to Drive, and choosing a drive to Options, but
 you can visit the sections in any order with `Tab` or by clicking a card.
-Burn stays disabled until all three are in order; pressing it anyway tells
-you what is missing and takes you there.
+Burn is a dashed outline until all three are in order; pressing it anyway
+tells you what is missing and takes you there. Once everything is in place it
+turns into a solid block. During a write it becomes a box showing the
+progress, and ends green with "Done" or red with "Failed".
 
 The screens below are what flashburn draws, as plain text. The folder and the
 drives are examples, and what plain text cannot show is described underneath.
@@ -64,10 +66,10 @@ drives are examples, and what plain text cannot show is described underneath.
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
-                             │ ─────────────────────────────────────────────────────────────── │
-┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ✓ ISO image, 65.5 KB, not compressed                            │
-╎           Burn           ╎ │ ✓ SHA-256 found in SHA256SUMS, verified before writing          │
-└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ╰─────────────────────────────────────────────────────────────────╯
+┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ─────────────────────────────────────────────────────────────── │
+╎           Burn           ╎ │ ✓ ISO image, 65.5 KB, not compressed                            │
+└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │ ✓ SHA-256 found in SHA256SUMS, verified before writing          │
+                             ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ move   Enter open/select   Bksp up   / filter/path   . hidden   Tab section   b burn
 ```
 
@@ -105,10 +107,10 @@ folder or picks that file.
                              │                                                                 │
                              │ ┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │
                              │ ╎ 1 internal drive hidden · press a to show                   ╎ │
-                             │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │
-┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ─────────────────────────────────────────────────────────────── │
-╎           Burn           ╎ │ ! Burning erases everything on the chosen drive.                │
-└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ╰─────────────────────────────────────────────────────────────────╯
+┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │
+╎           Burn           ╎ │ ─────────────────────────────────────────────────────────────── │
+└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │ ! Burning erases everything on the chosen drive.                │
+                             ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ move   Enter choose   a all drives   Tab section   b burn
 ```
 
@@ -144,8 +146,8 @@ refused.
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
+           Burn ↵            │                                                                 │
                              │                                                                 │
-            Burn             │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ option   ←→ change   Tab section   b burn
 ```
@@ -192,8 +194,8 @@ Then flashburn asks:
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
+           Burn ↵            │                                                                 │
                              │                                                                 │
-            Burn             │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  Esc cancel   y erase and burn   ←→ choose   Enter cancel
 ```
@@ -226,9 +228,9 @@ the first click only focuses it.
                              │          │⢸                                                     │
                              │          │⡸                                                     │
                              │          │⡇                                                     │
-                             │ 0        │⡇                                                     │
-                             │          └───────────────────────────────────────────────────── │
-        Burning… 62%         │       0:00                                                 0:42 │
+╭──────────────────────────╮ │ 0        │⡇                                                     │
+│       Burning… 62%       │ │          └───────────────────────────────────────────────────── │
+╰──────────────────────────╯ │       0:00                                                 0:42 │
                              ╰─────────────────────────────────────────────────────────────────╯
  q stop
 ```
@@ -320,8 +322,8 @@ up where it was when you enlarge it.
                     │ Erase and burn  click twice to burn                  │                   │
                     │ Wheel           scroll a list                        │                   │
                     ╰──────────────────────────────────────────────────────╯                   │
+           Burn ↵            │                                                                 │
                              │                                                                 │
-            Burn             │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  any key closes help
 ```

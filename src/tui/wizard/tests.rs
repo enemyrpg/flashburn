@@ -1515,8 +1515,129 @@ fn burn_button_looks_disabled_until_everything_is_in_place() {
     press(&mut state, &[KeyCode::Tab]);
     assert!(state.burn_is_focused());
     let text = screen_text(&mut state);
-    assert!(text.contains("> Burn <"), "{text}");
+    assert!(text.contains("> Burn ↵ <"), "{text}");
     assert!(text.contains("Enter burn"), "{text}");
+}
+
+#[test]
+fn burn_area_lines_up_with_the_cards_in_every_state() {
+    theme::set_color_enabled(true);
+    let dir = TempDir::populated();
+    let now = Instant::now();
+    let info = ProgressInfo {
+        hash_verified: true,
+        log_path: "/tmp/flashburn.log",
+    };
+
+    // Draw one state of the button at one size and check where it landed.
+    let check =
+        |name: &str, width: u16, height: u16, state: &mut WizardState, child: Option<&WVState>| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|f| match child {
+                    Some(child) => state.render_progress(f, child, now, info),
+                    None => state.render(f),
+                })
+                .unwrap();
+            let areas = state.sidebar_areas();
+            let what = format!("{name} at {width}x{height}");
+            for card in areas.cards {
+                assert_eq!(areas.burn.x, card.x, "{what}: left edge");
+                assert_eq!(areas.burn.width, card.width, "{what}: width");
+            }
+            assert!(
+                areas.burn.y >= areas.cards[2].bottom(),
+                "{what}: below the cards"
+            );
+            // In the full layout it is three rows with an empty row under it,
+            // above the bottom bar.
+            if areas.burn.height == 3 {
+                assert_eq!(areas.burn.bottom(), height - 2, "{what}: one row of air");
+            }
+            // Nothing of it is drawn outside those columns.
+            let buffer = terminal.backend().buffer();
+            for y in areas.burn.top()..areas.burn.bottom() {
+                if areas.burn.right() < width {
+                    assert_eq!(buffer[(areas.burn.right(), y)].symbol(), " ", "{what}");
+                }
+            }
+            let lines = screen_lines(&terminal);
+            (areas.burn, lines, terminal)
+        };
+
+    for (width, height) in [(WIDTH, HEIGHT), (80, 22), (64, 20)] {
+        let compact = width < 80 || height < 22;
+
+        // Disabled: a dim dashed box.
+        let mut state = on_options(&dir, "debian.iso");
+        let (burn, lines, terminal) = check("disabled", width, height, &mut state, None);
+        let middle = burn.y + burn.height / 2;
+        assert!(lines[middle as usize].contains("Burn"));
+        if !compact {
+            assert_eq!(terminal.backend().buffer()[(burn.x, burn.y)].symbol(), "┌");
+        }
+        let cell = &terminal.backend().buffer()[(burn.x + burn.width / 2, middle)];
+        assert!(
+            !cell.modifier.contains(Modifier::REVERSED),
+            "disabled is not solid"
+        );
+
+        // Ready: the one solid state, exactly as wide as the cards.
+        let mut state = ready(&dir);
+        let (burn, lines, terminal) = check("ready", width, height, &mut state, None);
+        assert!(lines[middle as usize].contains("Burn ↵"));
+        let buffer = terminal.backend().buffer();
+        for y in burn.top()..burn.bottom() {
+            for x in burn.left()..burn.right() {
+                assert!(
+                    buffer[(x, y)].modifier.contains(Modifier::REVERSED),
+                    "({x}, {y})"
+                );
+                assert_eq!(buffer[(x, y)].fg, Color::Yellow);
+            }
+        }
+
+        // Burning, done and failed: a box like the cards, never solid.
+        let burning = writing(now, 10, 420, 1000);
+        let done = writing(now, 10, 1000, 1000).on_event(now, WVEvent::Success);
+        let failed = burning.clone().on_response(now, None);
+        for (name, child, text, colour) in [
+            ("burning", &burning, "Burning… 42%", Color::Yellow),
+            ("done", &done, "Done", Color::Green),
+            ("failed", &failed, "Failed", Color::Red),
+        ] {
+            let mut state = ready(&dir);
+            let (burn, lines, terminal) = check(name, width, height, &mut state, Some(child));
+            let buffer = terminal.backend().buffer();
+            let middle = burn.y + burn.height / 2;
+            let line = &lines[middle as usize];
+            assert!(line.contains(text), "{name}: {line}");
+            for y in burn.top()..burn.bottom() {
+                for x in burn.left()..burn.right() {
+                    assert!(
+                        !buffer[(x, y)].modifier.contains(Modifier::REVERSED),
+                        "{name} must not be solid"
+                    );
+                }
+            }
+            if !compact {
+                // Rounded corners in the state's colour, like the cards.
+                assert_eq!(buffer[(burn.x, burn.y)].symbol(), "╭", "{name}");
+                assert_eq!(
+                    buffer[(burn.right() - 1, burn.bottom() - 1)].symbol(),
+                    "╯",
+                    "{name}"
+                );
+                assert_eq!(buffer[(burn.x, burn.y)].fg, colour, "{name}");
+            }
+            let x = text_width(&line[..line.find(text).unwrap()]) as u16;
+            assert_eq!(buffer[(x, middle)].fg, colour, "{name}");
+            assert!(
+                buffer[(x, middle)].modifier.contains(Modifier::BOLD),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2014,7 +2135,8 @@ fn progress_screen_follows_verify_done_and_failure() {
         "{text}"
     );
     assert!(
-        text.lines().any(|l| l.trim_start().starts_with("Failed")),
+        text.lines()
+            .any(|l| l.starts_with("│") && l.contains("  Failed  ")),
         "{text}"
     );
 }
@@ -2337,7 +2459,7 @@ fn narrow_terminals_get_single_line_cards() {
         "{}",
         lines[4]
     );
-    assert!(lines[5].trim() == "Burn", "{}", lines[5]);
+    assert!(lines[5].trim() == "Burn ↵", "{}", lines[5]);
     assert!(lines[6].starts_with('╭'), "{}", lines[6]);
     assert!(!text.contains("╭ 1  IMAGE"), "{text}");
     assert!(

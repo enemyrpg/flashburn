@@ -17,6 +17,7 @@ use super::{
         bar_spans, ellipsize_end, format_duration, format_size, render_popup, split_rows,
         text_width,
     },
+    sidebar::BurnButton,
     theme,
 };
 use crate::{facade::WVState, util::byteseries::ByteSeries};
@@ -106,15 +107,15 @@ pub fn stage_and_ratio(child: &WVState) -> (Stage, f64) {
     }
 }
 
-/// The text for the Burn button while the write runs and after it.
-pub fn burn_label(child: &WVState) -> String {
+/// How the Burn button looks while the write runs and after it.
+pub fn burn_button(child: &WVState) -> BurnButton {
     let (stage, ratio) = stage_and_ratio(child);
     let percent = (ratio * 100.0).floor() as u64;
     match (stage, child) {
-        (Stage::Write | Stage::Check, _) => format!("Burning… {percent}%"),
-        (Stage::Verify, _) => format!("Verifying… {percent}%"),
-        (Stage::Done, WVState::Finished { result: Err(_), .. }) => "Failed".into(),
-        (Stage::Done, _) => "Done".into(),
+        (Stage::Write | Stage::Check, _) => BurnButton::Burning(format!("Burning… {percent}%")),
+        (Stage::Verify, _) => BurnButton::Burning(format!("Verifying… {percent}%")),
+        (Stage::Done, WVState::Finished { result: Err(_), .. }) => BurnButton::Failed,
+        (Stage::Done, _) => BurnButton::Done,
     }
 }
 

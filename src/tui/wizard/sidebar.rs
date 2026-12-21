@@ -4,6 +4,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Paragraph},
 };
@@ -76,19 +77,24 @@ impl Card {
 /// How the Burn button looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BurnButton {
-    /// Something is still missing. `focused` says whether it has the
-    /// keyboard focus.
+    /// Something is still missing: a dim dashed box.
     Disabled {
         /// Whether the button has the keyboard focus.
         focused: bool,
     },
-    /// Everything is in place; pressing it asks for confirmation.
+    /// Everything is in place: the one solid state. Pressing it asks for
+    /// confirmation.
     Ready {
         /// Whether the button has the keyboard focus.
         focused: bool,
     },
-    /// A write is running or has ended; the text says where it stands.
-    Busy(String),
+    /// A write is running: an accent-coloured box with the text given, such
+    /// as `Burning… 42%`.
+    Burning(String),
+    /// The write finished and verified: a green box.
+    Done,
+    /// The write failed: a red box.
+    Failed,
 }
 
 /// Where the sidebar's parts were drawn, for mouse hit-testing.
@@ -133,7 +139,12 @@ pub fn render_sidebar(
         return areas;
     }
 
-    let [mut rest, burn_area] = split_rows_from_bottom(area, BURN_HEIGHT);
+    // The button sits at the bottom of the sidebar, with one empty row under
+    // it where there is room, and takes exactly the columns of the cards.
+    let needed = cards.len() as u16 * CARD_HEIGHT + BURN_HEIGHT;
+    let margin = u16::from(area.height > needed);
+    let [above, _] = split_rows_from_bottom(area, margin);
+    let [mut rest, burn_area] = split_rows_from_bottom(above, BURN_HEIGHT);
     for (i, card) in cards.iter().enumerate() {
         let [card_area, below] = split_rows(rest, CARD_HEIGHT);
         rest = below;
@@ -203,56 +214,98 @@ fn render_compact_card(frame: &mut Frame, area: Rect, card: &Card) {
     );
 }
 
-/// Draw the Burn button in whatever height `area` has.
+/// Draw the Burn button into `area`: three rows in the full layout, one in
+/// the compact one.
 fn render_burn(frame: &mut Frame, area: Rect, burn: &BurnButton) {
     if area.height == 0 {
         return;
     }
-    let (label, solid, focused) = match burn {
-        BurnButton::Disabled { focused } => ("Burn".to_owned(), false, *focused),
-        BurnButton::Ready { focused } => ("Burn".to_owned(), true, *focused),
-        BurnButton::Busy(text) => (text.clone(), true, false),
-    };
+    let room = (area.width as usize).saturating_sub(4);
     // The focus is shown with angle brackets, so it does not rely on colour.
-    let label = if focused {
-        format!("> {label} <")
-    } else {
-        label
+    let focus = |label: &str, focused: bool| {
+        if focused {
+            format!("> {label} <")
+        } else {
+            label.to_owned()
+        }
     };
-    let label = ellipsize_end(&label, (area.width as usize).saturating_sub(2));
+    let boxed = area.height >= 3;
 
-    if solid {
-        // A solid block: every row filled, the label on the middle one.
-        let lines: Vec<Line> = (0..area.height)
-            .map(|row| {
-                if row == area.height / 2 {
-                    Line::raw(label.clone())
-                } else {
-                    Line::raw("")
-                }
-            })
-            .collect();
-        frame.render_widget(
-            Paragraph::new(lines)
-                .alignment(Alignment::Center)
-                .style(theme::accent_block()),
-            area,
-        );
-    } else if area.height >= 3 {
-        let block = Block::bordered()
-            .border_type(BorderType::LightDoubleDashed)
-            .border_style(theme::border(focused));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        frame.render_widget(
-            Paragraph::new(Line::styled(label, theme::dim())).alignment(Alignment::Center),
-            inner,
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(Line::styled(format!("[ {label} ]"), theme::dim()))
-                .alignment(Alignment::Center),
-            area,
-        );
+    match burn {
+        BurnButton::Ready { focused } => {
+            // A solid block: every row filled, the label on the middle one.
+            let label = ellipsize_end(&focus("Burn ↵", *focused), room);
+            let lines: Vec<Line> = (0..area.height)
+                .map(|row| {
+                    if row == area.height / 2 {
+                        Line::raw(label.clone())
+                    } else {
+                        Line::raw("")
+                    }
+                })
+                .collect();
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .alignment(Alignment::Center)
+                    .style(theme::accent_block()),
+                area,
+            );
+        }
+        BurnButton::Disabled { focused } => {
+            let label = ellipsize_end(&focus("Burn", *focused), room);
+            if boxed {
+                render_boxed_label(
+                    frame,
+                    area,
+                    BorderType::LightDoubleDashed,
+                    theme::border(*focused),
+                    Line::styled(label, theme::dim()),
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Line::styled(format!("[ {label} ]"), theme::dim()))
+                        .alignment(Alignment::Center),
+                    area,
+                );
+            }
+        }
+        BurnButton::Burning(_) | BurnButton::Done | BurnButton::Failed => {
+            // Not a button any more: a box shaped like the cards, saying how
+            // the write is going.
+            let (label, style) = match burn {
+                BurnButton::Burning(text) => (text.as_str(), theme::accent()),
+                BurnButton::Done => ("Done", theme::success().add_modifier(Modifier::BOLD)),
+                _ => ("Failed", theme::danger()),
+            };
+            let label = Line::styled(ellipsize_end(label, room), style);
+            if boxed {
+                render_boxed_label(frame, area, BorderType::Rounded, style, label);
+            } else {
+                frame.render_widget(Paragraph::new(label).alignment(Alignment::Center), area);
+            }
+        }
     }
+}
+
+/// Draw a bordered box filling `area` with `label` centred on its middle
+/// row.
+fn render_boxed_label(
+    frame: &mut Frame,
+    area: Rect,
+    border_type: BorderType,
+    border_style: Style,
+    label: Line,
+) {
+    let block = Block::bordered()
+        .border_type(border_type)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let middle = Rect {
+        y: inner.y + inner.height / 2,
+        height: 1,
+        ..inner
+    }
+    .intersection(inner);
+    frame.render_widget(Paragraph::new(label).alignment(Alignment::Center), middle);
 }

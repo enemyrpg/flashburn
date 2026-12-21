@@ -22,8 +22,9 @@ Forked from Caligula 0.5.0-rc.2. Compared with it:
     drives only on request.
   - **Options**: compression, checksum, checksum file, what the hash is of,
     and root escalation, each mapping onto an existing `burn` option.
-  - **Burn**: disabled until everything is in order, and it says what is
-    missing. It is refused when an uncompressed image is larger than the
+  - **Burn**: a dashed outline until everything is in order (it says what
+    is missing), a solid block when ready, and a box showing progress, "Done"
+    or "Failed" during and after a write. It always lines up with the cards. It is refused when an uncompressed image is larger than the
     drive.
   - **Confirmation**: a pop-up naming the drive. Cancel is the default; with
     the mouse, "Erase and burn" needs two clicks.

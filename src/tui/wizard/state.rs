@@ -313,6 +313,12 @@ impl WizardState {
         self.confirm.as_ref()
     }
 
+    /// Where the sidebar's cards and the Burn button were last drawn.
+    #[cfg(test)]
+    pub fn sidebar_areas(&self) -> SidebarAreas {
+        self.sidebar_areas
+    }
+
     /// The message in the bottom bar, if there is one.
     #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
@@ -1007,7 +1013,7 @@ impl WizardState {
         info: ProgressInfo,
     ) {
         let cards = self.cards(None);
-        let burn = BurnButton::Busy(progress::burn_label(child));
+        let burn = progress::burn_button(child);
         let hints = self.progress.key_hints(child.is_finished());
         let Some(panel) = self.render_frame(frame, &cards, &burn, &hints, TopKeys::Progress) else {
             return;
