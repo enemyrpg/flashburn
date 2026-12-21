@@ -30,7 +30,7 @@ use crate::{
 
 mod ask_hash;
 mod ask_outfile;
-mod facade_ext;
+pub mod facade_ext;
 
 /// How often we refresh the display
 const REFRESH_PERIOD: Duration = Duration::from_millis(100);

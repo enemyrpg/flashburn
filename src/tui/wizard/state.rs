@@ -23,6 +23,7 @@ use super::{
         split_rows_from_bottom,
     },
     confirm::{ConfirmInfo, ConfirmModal, ConfirmOutcome},
+    escalate::{PasswordModal, PasswordOutcome},
     progress::{self, ProgressInfo, ProgressOutcome, ProgressScreen},
     settings::{HashPlan, SettingsScreen},
     sidebar::{self, BurnButton, Card, Mark, SidebarAreas},
@@ -32,6 +33,7 @@ use super::{
 };
 use crate::{
     codec::{compression::CompressionFormat, hash::HashAlg},
+    facade::askpass::Password,
     facade::{
         WVState, WriteVerifyWorkflow, workflow::WorkflowState as _, workflow::hash::HashWorkflow,
     },
@@ -132,12 +134,16 @@ pub enum Outcome {
 }
 
 /// Work the wizard needs done outside of its own state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     /// Start computing the hash of the image.
     StartHash(HashWorkflow),
     /// Stop caring about the hash computation that is running.
     CancelHash,
+    /// Hand this password to `sudo`, which is waiting for it.
+    SubmitPassword(Password),
+    /// Tell `sudo` that no password is coming.
+    CancelPassword,
 }
 
 /// News about the running hash computation.
@@ -229,6 +235,8 @@ pub struct WizardState {
     passed_check: Option<(PathBuf, HashCheck)>,
     /// The confirmation pop-up, while it is open.
     confirm: Option<ConfirmModal>,
+    /// The administrator-password pop-up, while root is being obtained.
+    escalation: Option<PasswordModal>,
     /// A message for the bottom bar, shown until the next key press.
     notice: Option<String>,
     commands: Vec<Command>,
@@ -260,6 +268,7 @@ impl WizardState {
             hash_status: None,
             passed_check: None,
             confirm: None,
+            escalation: None,
             notice: None,
             commands: Vec::new(),
             burn: None,
@@ -344,6 +353,46 @@ impl WizardState {
     /// Take the request to start writing, if the user confirmed.
     pub fn take_burn(&mut self) -> Option<BurnPlan> {
         self.burn.take()
+    }
+
+    /// Open the administrator-password pop-up: root is being obtained in
+    /// order to write to `device`.
+    pub fn begin_escalation(&mut self, device: String) {
+        self.confirm = None;
+        self.help_open = false;
+        self.notice = None;
+        self.escalation = Some(PasswordModal::new(device));
+    }
+
+    /// `sudo` is asking for a password (again, if one was already given).
+    pub fn password_requested(&mut self) {
+        if let Some(modal) = &mut self.escalation {
+            modal.password_requested();
+        }
+    }
+
+    /// Close the administrator-password pop-up. Returns how many passwords
+    /// were handed over while it was open.
+    pub fn end_escalation(&mut self) -> u32 {
+        self.escalation.take().map_or(0, |modal| modal.attempts())
+    }
+
+    /// The administrator-password pop-up, if it is open.
+    #[cfg(test)]
+    pub fn escalation(&self) -> Option<&PasswordModal> {
+        self.escalation.as_ref()
+    }
+
+    /// Time has passed without input: advance whatever is animated.
+    pub fn tick(&mut self) {
+        if let Some(modal) = &mut self.escalation {
+            modal.tick();
+        }
+    }
+
+    /// Put `message` in the bottom bar until the next key press.
+    pub fn set_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some(message.into());
     }
 
     /// Show why writing could not be started.
@@ -528,6 +577,19 @@ impl WizardState {
             return;
         }
 
+        // The password pop-up takes every key, so nothing typed into it can
+        // act on what is underneath or open anything on top.
+        if let Some(modal) = &mut self.escalation {
+            match modal.handle_key(key) {
+                PasswordOutcome::Stay => (),
+                PasswordOutcome::Submit(password) => {
+                    self.commands.push(Command::SubmitPassword(password))
+                }
+                PasswordOutcome::Cancel => self.commands.push(Command::CancelPassword),
+            }
+            return;
+        }
+
         // While the help is open, any key just closes it.
         if self.help_open {
             self.help_open = false;
@@ -630,7 +692,7 @@ impl WizardState {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if self.too_small {
+        if self.too_small || self.escalation.is_some() {
             return;
         }
         if self.help_open {
@@ -957,7 +1019,9 @@ impl WizardState {
         };
         let hints = self.key_hints();
         let typing = self.is_typing();
-        let keys = if typing {
+        let keys = if self.escalation.as_ref().is_some_and(|m| m.is_visible()) {
+            TopKeys::Password
+        } else if typing {
             TopKeys::Typing
         } else {
             TopKeys::Normal
@@ -1001,6 +1065,9 @@ impl WizardState {
         if self.help_open {
             chrome::render_help(frame);
         }
+        if let Some(modal) = &self.escalation {
+            modal.render(frame);
+        }
     }
 
     /// Draw the progress of a write that was started from the wizard: the
@@ -1034,6 +1101,11 @@ impl WizardState {
 
     /// Key bindings that currently do something, for the bottom bar.
     pub fn key_hints(&self) -> Hints {
+        if let Some(modal) = &self.escalation
+            && modal.is_visible()
+        {
+            return modal.key_hints();
+        }
         if self.help_open {
             return vec![("any key", "closes help")];
         }

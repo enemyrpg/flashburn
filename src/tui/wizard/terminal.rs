@@ -65,6 +65,16 @@ impl WizardTerminal {
         }
     }
 
+    /// Turn mouse capture on or off.
+    pub fn set_mouse(&mut self, capture: bool) -> std::io::Result<()> {
+        let mut stdout = std::io::stdout();
+        if capture {
+            execute!(stdout, EnableMouseCapture)
+        } else {
+            execute!(stdout, DisableMouseCapture)
+        }
+    }
+
     /// The ratatui terminal to draw on.
     pub fn terminal(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
         &mut self.terminal

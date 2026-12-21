@@ -55,6 +55,8 @@ pub enum TopKeys {
     Typing,
     /// A write is running or has ended: only `q`.
     Progress,
+    /// A password is being asked for: only `Ctrl+C`.
+    Password,
 }
 
 /// Draw the top bar: program name and version on the left, the always
@@ -69,6 +71,7 @@ pub fn render_top_bar(frame: &mut Frame, area: Rect, keys: TopKeys) {
         TopKeys::Normal => &[("?", "help"), ("q", "quit")],
         TopKeys::Typing => &[("F1", "help"), ("Ctrl+C", "quit")],
         TopKeys::Progress => &[("q", "quit")],
+        TopKeys::Password => &[("Ctrl+C", "quit")],
     };
     let mut spans = Vec::new();
     for (i, (key, action)) in pairs.iter().enumerate() {

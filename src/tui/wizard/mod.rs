@@ -13,7 +13,12 @@
 //! start-or-escalate path as the `burn` subcommand and then shows its own
 //! progress screen.
 
-use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    pin::pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures::{Stream, StreamExt as _, stream};
 use ratatui::{Terminal, prelude::Backend};
@@ -26,20 +31,24 @@ use self::{
 };
 use crate::{
     facade::{
-        DiskList, FlashburnFacade, WVState,
+        DiskList, EscalationMethod, FlashburnFacade, OrchestratorExt as _, WVState,
+        WriteVerifyWorkflowError,
+        askpass::{AskpassReply, AskpassRequest, AskpassServer},
         watch::Watch,
         workflow::{
             WorkflowState as _,
             hash::{HashWorkflow, HashingState},
         },
     },
+    herder_api::{error::DiskError, write_verify::WVError},
     logging::LogPaths,
-    tui::{hashing::start_hashing, simple_ui},
+    tui::{cli::UseSudo, hashing::start_hashing, simple_ui::facade_ext::FacadeExt as _},
     util::{device::WriteTarget, runtime::RemoteSpawn},
 };
 
 mod chrome;
 mod confirm;
+mod escalate;
 mod progress;
 mod settings;
 mod sidebar;
@@ -156,16 +165,76 @@ impl<R: RemoteSpawn, F: FlashburnFacade> WizardBackend for FacadeBackend<'_, R, 
     }
 }
 
+/// The wizard's hold on the terminal: the screen and the task that forwards
+/// its input. It can be let go of for a while and taken back.
+struct Session<'r, R: RemoteSpawn> {
+    runtime: &'r R,
+    live: Option<Live>,
+}
+
+/// The parts of a [`Session`] that exist while it holds the terminal.
+struct Live {
+    tui: WizardTerminal,
+    events: mpsc::Receiver<WizardEvent>,
+    events_stopped: oneshot::Receiver<()>,
+}
+
+impl<'r, R: RemoteSpawn> Session<'r, R> {
+    /// Take over the terminal, with mouse capture on.
+    fn start(runtime: &'r R) -> std::io::Result<Self> {
+        let mut session = Self {
+            runtime,
+            live: None,
+        };
+        session.resume()?;
+        Ok(session)
+    }
+
+    /// Take the terminal (back).
+    fn resume(&mut self) -> std::io::Result<()> {
+        if self.live.is_none() {
+            let (events, events_stopped) = spawn_event_task(self.runtime);
+            self.live = Some(Live {
+                tui: WizardTerminal::enter(true)?,
+                events,
+                events_stopped,
+            });
+        }
+        Ok(())
+    }
+
+    /// Give the terminal back and stop reading from it, so that another
+    /// program can prompt on it.
+    fn suspend(&mut self) {
+        if let Some(live) = self.live.take() {
+            drop(live.tui);
+            drop(live.events);
+            live.events_stopped.blocking_recv().ok();
+        }
+    }
+
+    fn live(&mut self) -> &mut Live {
+        self.live.as_mut().expect("the session holds the terminal")
+    }
+}
+
+impl<R: RemoteSpawn> Drop for Session<'_, R> {
+    fn drop(&mut self) {
+        self.suspend();
+    }
+}
+
 /// Run the wizard on the real terminal until the user quits or a write they
 /// started has finished.
 ///
 /// `image`, if given, is preselected as the source and the wizard opens on
-/// the Target step.
+/// the Drive section. `state_dir` is this run's private directory.
 #[tracing::instrument(skip_all)]
 pub fn main(
     runtime: impl RemoteSpawn,
     facade: Arc<impl FlashburnFacade>,
     log_paths: Arc<LogPaths>,
+    state_dir: PathBuf,
     image: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let mut state = match image {
@@ -187,70 +256,328 @@ pub fn main(
         hash: None,
     };
 
+    let mut session = Session::start(&runtime)?;
+    if cfg!(debug_assertions) && std::env::var_os(DEV_PANIC_VAR).is_some() {
+        session
+            .live()
+            .tui
+            .terminal()
+            .draw(|frame| state.render(frame))?;
+        panic!("{DEV_PANIC_VAR} is set");
+    }
+
     loop {
-        let plan = {
-            let (mut events, events_stopped) = spawn_event_task(&runtime);
-            let mut tui = WizardTerminal::enter(true)?;
-            if cfg!(debug_assertions) && std::env::var_os(DEV_PANIC_VAR).is_some() {
-                tui.terminal().draw(|frame| state.render(frame))?;
-                panic!("{DEV_PANIC_VAR} is set");
-            }
-            let exit = run_loop(
-                tui.terminal(),
-                &mut state,
-                std::iter::from_fn(|| events.blocking_recv()),
-                &mut backend,
-            );
-
-            // Give the terminal back and stop reading from it before anything
-            // else (a sudo prompt, the progress view) wants its input.
-            drop(tui);
-            drop(events);
-            events_stopped.blocking_recv().ok();
-
-            match exit? {
-                LoopExit::Quit => return Ok(()),
-                LoopExit::Burn(plan) => plan,
-            }
-        };
-
-        // Same path as the `burn` subcommand from here on. This runs on the
-        // normal screen because escalating may prompt for a password.
-        tracing::info!(?plan, "wizard confirmed, starting write");
-        let child_state = match simple_ui::try_start_write_or_escalate(
-            facade.clone(),
-            &runtime,
-            &plan.workflow,
-            plan.root,
-            true,
-        ) {
-            Ok(child_state) => child_state,
-            Err(e) => {
-                tracing::warn!("could not start writing: {e}");
-                state.report_start_failure(e.to_string());
-                continue;
-            }
-        };
-
-        // Mouse capture stays off from here on: the progress screen has
-        // nothing to click, and the user may want to select text.
-        let (mut events, events_stopped) = spawn_event_task(&runtime);
-        let mut tui = WizardTerminal::enter(false)?;
-        let result = progress_loop(
-            tui.terminal(),
+        let live = session.live();
+        let exit = run_loop(
+            live.tui.terminal(),
             &mut state,
-            std::iter::from_fn(|| events.blocking_recv()),
+            std::iter::from_fn(|| live.events.blocking_recv()),
+            &mut backend,
+        )?;
+        let plan = match exit {
+            LoopExit::Quit => return Ok(()),
+            LoopExit::Burn(plan) => plan,
+        };
+
+        tracing::info!(?plan, "wizard confirmed, starting write");
+        let child_state = match start_writing(
+            &runtime,
+            &facade,
+            &state_dir,
+            &mut state,
+            &mut session,
+            &plan,
+        )? {
+            Start::Running(child_state) => child_state,
+            Start::NotStarted => continue,
+            Start::Quit => return Ok(()),
+        };
+
+        // The same screen carries on into the progress. Mouse capture goes
+        // off: there is nothing to click, and the user may want to select
+        // text.
+        let live = session.live();
+        live.tui.set_mouse(false)?;
+        return progress_loop(
+            live.tui.terminal(),
+            &mut state,
+            std::iter::from_fn(|| live.events.blocking_recv()),
             &child_state,
             ProgressInfo {
                 hash_verified: plan.hash_verified,
                 log_path: log_paths.main(),
             },
         );
-        drop(tui);
-        drop(events);
-        events_stopped.blocking_recv().ok();
-        return result;
     }
+}
+
+/// How an attempt to start writing ended.
+enum Start {
+    /// The write is running.
+    Running(Watch<WVState>),
+    /// Nothing was started; the wizard says why and carries on.
+    NotStarted,
+    /// The user asked to quit while root was being obtained.
+    Quit,
+}
+
+/// Whether starting the write failed because we may not write to the target.
+fn is_permission_denied(error: &WriteVerifyWorkflowError) -> bool {
+    matches!(
+        error,
+        WriteVerifyWorkflowError::Worker(WVError::OutputFile(e))
+            if e.kind() == Some(&DiskError::PermissionDenied)
+    )
+}
+
+/// Start the confirmed write, becoming root first if that is needed and
+/// allowed.
+///
+/// With `sudo` this never leaves the wizard's screen: if a password is
+/// needed it is asked for in a pop-up. Other tools can only prompt on the
+/// terminal itself, so for them the screen is handed over for a moment.
+fn start_writing<R: RemoteSpawn, F: FlashburnFacade>(
+    runtime: &R,
+    facade: &Arc<F>,
+    state_dir: &Path,
+    state: &mut WizardState,
+    session: &mut Session<'_, R>,
+    plan: &BurnPlan,
+) -> anyhow::Result<Start> {
+    let error = match facade
+        .clone()
+        .start_write_verify_blocking(runtime, plan.workflow.clone())
+    {
+        Ok(child_state) => return Ok(Start::Running(child_state)),
+        Err(error) => error,
+    };
+    if !is_permission_denied(&error) {
+        tracing::warn!("could not start writing: {error}");
+        state.report_start_failure(error.to_string());
+        return Ok(Start::NotStarted);
+    }
+
+    let device = plan.workflow.target.devnode.to_string_lossy().into_owned();
+    if plan.root == UseSudo::Never {
+        state.report_start_failure(format!(
+            "Run as root is set to never, and you may not write to {device}"
+        ));
+        return Ok(Start::NotStarted);
+    }
+
+    match EscalationMethod::detect() {
+        Err(error) => {
+            state.report_start_failure(format!("you may not write to {device}. {error}"));
+            Ok(Start::NotStarted)
+        }
+        Ok(EscalationMethod::Sudo) => {
+            escalate_in_place(runtime, facade, state_dir, state, session, plan, device)
+        }
+        Ok(method) => escalate_on_terminal(runtime, facade, state, session, plan, device, method),
+    }
+}
+
+/// Forget a half-made escalation, so that the next attempt starts afresh.
+fn drop_escalation<R: RemoteSpawn, F: FlashburnFacade>(runtime: &R, facade: &Arc<F>) {
+    let facade = facade.clone();
+    runtime
+        .spawn(move || async move { facade.drop_escalation().await })
+        .blocking_recv()
+        .ok();
+}
+
+/// Become root with `sudo` and start the write, without leaving the screen.
+///
+/// `sudo -A` is pointed at flashburn's own askpass helper. If `sudo` needs a
+/// password, the helper's request shows up here and the pop-up asks for it;
+/// if it does not (passwordless sudo, or a recent authentication), no
+/// request ever comes and the write simply starts.
+fn escalate_in_place<R: RemoteSpawn, F: FlashburnFacade>(
+    runtime: &R,
+    facade: &Arc<F>,
+    state_dir: &Path,
+    state: &mut WizardState,
+    session: &mut Session<'_, R>,
+    plan: &BurnPlan,
+    device: String,
+) -> anyhow::Result<Start> {
+    let server = process_path::get_executable_path()
+        .ok_or_else(|| std::io::Error::other("cannot find flashburn's own executable"))
+        .and_then(|exe| AskpassServer::start(state_dir, &exe));
+    let server = match server {
+        Ok(server) => server,
+        Err(error) => {
+            state.report_start_failure(format!("cannot set up the password prompt: {error}"));
+            return Ok(Start::NotStarted);
+        }
+    };
+
+    let mut result = {
+        let facade = facade.clone();
+        let workflow = plan.workflow.clone();
+        let helper = server.helper_path().to_owned();
+        runtime.spawn(move || async move {
+            facade
+                .escalate_with_askpass(helper)
+                .await
+                .map_err(|e| e.to_string())?;
+            facade
+                .start_workflow_checked(workflow)
+                .await
+                .map_err(|(_, e)| e.to_string())
+        })
+    };
+
+    /// How waiting for `sudo` ended.
+    enum Waited {
+        Running(Watch<WVState>),
+        Failed(String),
+        Quit,
+    }
+
+    state.begin_escalation(device);
+    // The request `sudo` is waiting on, and whether the user has given up.
+    let mut pending: Option<AskpassRequest> = None;
+    let mut cancelled = false;
+    let live = session.live();
+
+    let waited = loop {
+        live.tui.terminal().draw(|frame| state.render(frame))?;
+
+        match live.events.blocking_recv() {
+            None => break Waited::Quit,
+            Some(WizardEvent::Tick) => state.tick(),
+            Some(WizardEvent::Term(event)) => state.handle_event(event),
+            Some(WizardEvent::TermError(message)) => {
+                anyhow::bail!("Could not read from the terminal: {message}")
+            }
+        }
+
+        for command in state.take_commands() {
+            match command {
+                Command::SubmitPassword(password) => {
+                    if let Some(request) = pending.take() {
+                        request.answer(AskpassReply::Password(password));
+                    }
+                }
+                Command::CancelPassword => {
+                    cancelled = true;
+                    if let Some(request) = pending.take() {
+                        request.answer(AskpassReply::Cancel);
+                    }
+                }
+                Command::StartHash(_) | Command::CancelHash => (),
+            }
+        }
+        if state.should_quit() {
+            // Quitting while sudo waits for a password is a cancel. If sudo
+            // is already at work it cannot be called back, so wait and see:
+            // any further request is declined, and if the write did start,
+            // the progress screen is where it can be stopped knowingly.
+            cancelled = true;
+            if let Some(request) = pending.take() {
+                request.answer(AskpassReply::Cancel);
+            }
+        }
+
+        if pending.is_none()
+            && let Some(request) = server.try_request()
+        {
+            if cancelled {
+                request.answer(AskpassReply::Cancel);
+            } else {
+                tracing::debug!("sudo asks for a password");
+                pending = Some(request);
+                state.password_requested();
+            }
+        }
+
+        match result.try_recv() {
+            Ok(Ok(child_state)) => break Waited::Running(child_state),
+            Ok(Err(message)) => break Waited::Failed(message),
+            Err(oneshot::error::TryRecvError::Empty) => (),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                break Waited::Failed("the background task stopped".into());
+            }
+        }
+    };
+
+    // Dropping an unanswered request tells sudo that no password is coming.
+    drop(pending);
+    let attempts = state.end_escalation();
+    drop(server);
+
+    Ok(match waited {
+        Waited::Running(child_state) => Start::Running(child_state),
+        Waited::Failed(_) if state.should_quit() => {
+            drop_escalation(runtime, facade);
+            Start::Quit
+        }
+        Waited::Failed(message) => {
+            tracing::warn!(
+                attempts,
+                cancelled,
+                "sudo did not start the writer: {message}"
+            );
+            drop_escalation(runtime, facade);
+            if cancelled {
+                state.set_notice("Cancelled. Nothing was written.");
+            } else if attempts > 0 {
+                state.report_start_failure("sudo did not accept the password".into());
+            } else {
+                state.report_start_failure(format!("sudo could not be used ({message})"));
+            }
+            Start::NotStarted
+        }
+        Waited::Quit => {
+            drop_escalation(runtime, facade);
+            Start::Quit
+        }
+    })
+}
+
+/// Become root with a tool that can only prompt on the terminal (doas, su,
+/// run0), then start the write.
+///
+/// The wizard lets go of the screen for the prompt and takes it back
+/// afterwards. The "Erase this drive?" confirmation was the consent, so the
+/// user is not asked again whether to escalate.
+fn escalate_on_terminal<R: RemoteSpawn, F: FlashburnFacade>(
+    runtime: &R,
+    facade: &Arc<F>,
+    state: &mut WizardState,
+    session: &mut Session<'_, R>,
+    plan: &BurnPlan,
+    device: String,
+    method: EscalationMethod,
+) -> anyhow::Result<Start> {
+    session.suspend();
+    eprintln!(
+        "flashburn left its screen because {method} can only ask for your password here.\n\
+         It needs root to write to {device}. The screen comes back afterwards.\n"
+    );
+
+    let result = facade
+        .clone()
+        .escalate_blocking(runtime, Some(method))
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            facade
+                .clone()
+                .start_write_verify_blocking(runtime, plan.workflow.clone())
+                .map_err(|e| e.to_string())
+        });
+
+    session.resume()?;
+    Ok(match result {
+        Ok(child_state) => Start::Running(child_state),
+        Err(message) => {
+            tracing::warn!("{method} did not start the writer: {message}");
+            drop_escalation(runtime, facade);
+            state.report_start_failure(format!("{method} did not give root access ({message})"));
+            Start::NotStarted
+        }
+    })
 }
 
 /// Show the progress of a running write until the user quits.
@@ -369,6 +696,9 @@ where
             match command {
                 Command::StartHash(workflow) => backend.start_hash(workflow),
                 Command::CancelHash => backend.cancel_hash(),
+                // Only issued while root is being obtained, which has its
+                // own loop.
+                Command::SubmitPassword(_) | Command::CancelPassword => (),
             }
         }
         if let Some(disks) = backend.poll_disks() {

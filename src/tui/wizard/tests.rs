@@ -23,6 +23,7 @@ use super::{
     LoopExit, WizardBackend, WizardEvent,
     chrome::text_width,
     confirm::{CONFIRM_TITLE, ConfirmFocus},
+    escalate::{PASSWORD_TITLE, Phase, WRONG_PASSWORD},
     progress::{ProgressInfo, ProgressOutcome},
     run_loop,
     settings::{Field, HashPlan, short_hash},
@@ -33,7 +34,7 @@ use super::{
 };
 use crate::{
     codec::{compression::CompressionFormat, hash::HashAlg},
-    facade::{WVState, workflow::hash::HashWorkflow},
+    facade::{WVState, askpass::Password, workflow::hash::HashWorkflow},
     herder_api::write_verify::WVEvent,
     tui::{cli::UseSudo, targets::tests::fake_disk},
     util::device::{Removable, Type, WriteTarget},
@@ -2008,6 +2009,299 @@ fn start_failure_is_shown_and_nothing_is_lost() {
     assert_eq!(state.chosen_target.as_ref().unwrap().name, "sdb");
 }
 
+// ------------------------------------------------ Administrator password ---
+
+/// A wizard whose burn was confirmed and that is now asking for the
+/// password `sudo` wants.
+fn asking_for_password(dir: &TempDir) -> WizardState {
+    let mut state = ready(dir);
+    state.begin_escalation("/dev/sdb".into());
+    state.password_requested();
+    state
+}
+
+/// Every character on screen and in the `Debug` output of the state.
+fn everything_visible(state: &mut WizardState) -> String {
+    format!("{}\n{state:?}", screen_text(state))
+}
+
+#[test]
+fn password_pop_up_masks_what_is_typed() {
+    theme::set_color_enabled(true);
+    let dir = TempDir::populated();
+    let mut state = asking_for_password(&dir);
+
+    let text = screen_text(&mut state);
+    for needle in [
+        &format!("╭ {PASSWORD_TITLE} ") as &str,
+        "sudo needs your password to write to /dev/sdb.",
+        "│ Password:",
+        "Enter continue    Esc cancel, nothing is written",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in\n{text}");
+    }
+    // The top bar only offers what works here.
+    assert!(
+        text.lines().next().unwrap().ends_with("Ctrl+C quit"),
+        "{text}"
+    );
+    assert!(!text.contains("? help"), "{text}");
+    assert!(text.ends_with(" Enter continue   Esc cancel"), "{text}");
+
+    type_text(&mut state, "S3cret pässword!");
+    let seen = everything_visible(&mut state);
+    assert!(seen.contains("│ Password: ••••••••••••••••  "), "{seen}");
+    assert!(
+        !seen.contains("S3cret") && !seen.contains("pässword"),
+        "{seen}"
+    );
+    assert!(seen.contains("Password(<redacted>)"), "{seen}");
+
+    press(&mut state, &[KeyCode::Backspace, KeyCode::Backspace]);
+    assert!(screen_text(&mut state).contains("│ Password: ••••••••••••••  "));
+    state.handle_event(ctrl('u'));
+    assert!(screen_text(&mut state).contains("│ Password:  "));
+
+    // A very long password does not push anything out of the frame.
+    type_text(&mut state, &"x".repeat(300));
+    let lines = draw_at(&mut state, WIDTH, HEIGHT);
+    let line = lines.iter().find(|l| l.contains("Password: •")).unwrap();
+    assert_eq!(text_width(line), WIDTH as usize, "{line}");
+    assert!(line.contains("•  │"), "{line}");
+}
+
+#[test]
+fn enter_hands_the_password_over_and_esc_cancels() {
+    let dir = TempDir::populated();
+    let mut state = asking_for_password(&dir);
+
+    // Enter on an empty field does nothing.
+    state.handle_event(key(KeyCode::Enter));
+    assert!(state.take_commands().is_empty());
+    assert_eq!(state.escalation().unwrap().phase(), Phase::Asking);
+
+    type_text(&mut state, "hunter2");
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(
+        state.take_commands(),
+        [Command::SubmitPassword(Password::from("hunter2"))]
+    );
+    let modal = state.escalation().unwrap();
+    assert_eq!((modal.phase(), modal.attempts()), (Phase::Checking, 1));
+    // The field is emptied the moment the password is handed over, and the
+    // command that carries it does not print it.
+    let seen = everything_visible(&mut state);
+    assert!(seen.contains("Checking…") && !seen.contains("•"), "{seen}");
+    assert!(!seen.contains("hunter2"), "{seen}");
+    assert_eq!(
+        format!("{:?}", Command::SubmitPassword(Password::from("hunter2"))),
+        "SubmitPassword(Password(<redacted>))"
+    );
+
+    // While sudo is checking, keys do nothing.
+    type_text(&mut state, "abc");
+    press(&mut state, &[KeyCode::Enter, KeyCode::Esc]);
+    assert!(state.take_commands().is_empty());
+    assert!(state.escalation().is_some());
+
+    // Esc while being asked cancels and forgets what was typed.
+    let mut state = asking_for_password(&dir);
+    type_text(&mut state, "hunter2");
+    state.handle_event(key(KeyCode::Esc));
+    assert_eq!(state.take_commands(), [Command::CancelPassword]);
+    assert!(!everything_visible(&mut state).contains("hunter2"));
+
+    assert_eq!(state.end_escalation(), 0);
+    assert!(state.escalation().is_none());
+    assert!(state.take_burn().is_none());
+}
+
+#[test]
+fn a_second_request_means_the_password_was_wrong() {
+    let dir = TempDir::populated();
+    let mut state = asking_for_password(&dir);
+    assert!(!screen_text(&mut state).contains(WRONG_PASSWORD));
+
+    type_text(&mut state, "wrong");
+    state.handle_event(key(KeyCode::Enter));
+    state.take_commands();
+
+    // sudo asks again.
+    state.password_requested();
+    let text = screen_text(&mut state);
+    assert!(text.contains(WRONG_PASSWORD), "{text}");
+    assert!(
+        text.contains("│ Password:  "),
+        "the field starts empty again:\n{text}"
+    );
+    assert_eq!(state.escalation().unwrap().phase(), Phase::Asking);
+
+    type_text(&mut state, "right");
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(
+        state.take_commands(),
+        [Command::SubmitPassword(Password::from("right"))]
+    );
+    // Closing the pop-up reports how many passwords were tried, which
+    // decides the message if sudo gives up.
+    assert_eq!(state.end_escalation(), 2);
+}
+
+#[test]
+fn nothing_is_shown_while_sudo_needs_no_password() {
+    let dir = TempDir::populated();
+    let mut state = ready(&dir);
+    state.handle_event(ch('b'));
+    state.handle_event(ch('y'));
+    assert!(state.take_burn().is_some());
+    state.begin_escalation("/dev/sdb".into());
+
+    // With passwordless sudo the write starts before anything appears.
+    let before = screen_text(&mut state);
+    assert!(
+        !before.contains(PASSWORD_TITLE) && !before.contains("Password:"),
+        "{before}"
+    );
+    assert!(!before.contains("Waiting for sudo"), "{before}");
+    assert!(
+        !before.contains(CONFIRM_TITLE),
+        "the confirmation is closed:\n{before}"
+    );
+
+    // Keys are held back all the same, so nothing can be changed meanwhile.
+    for event in [ch('1'), ch('q'), ch('b'), key(KeyCode::Tab), click(5, 3)] {
+        state.handle_event(event);
+    }
+    assert_eq!(state.section(), Section::Options);
+    assert!(!state.should_quit() && state.take_commands().is_empty());
+
+    // If sudo takes its time, say what is being waited for, still without a
+    // password field.
+    for _ in 0..4 {
+        state.tick();
+    }
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("Waiting for sudo…") && !text.contains("Password:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_password_pop_up_takes_every_key_and_ignores_the_mouse() {
+    let dir = TempDir::populated();
+    let mut state = asking_for_password(&dir);
+
+    // Letters that are commands elsewhere are password text here, F1 does
+    // not open help, Tab does not move the focus.
+    type_text(&mut state, "qb?y123");
+    press(
+        &mut state,
+        &[KeyCode::F(1), KeyCode::Tab, KeyCode::BackTab, KeyCode::Up],
+    );
+    assert!(!state.should_quit() && !state.help_is_open() && !state.confirm_is_open());
+    assert_eq!(state.section(), Section::Options);
+    assert!(!state.burn_is_focused());
+    assert!(screen_text(&mut state).contains("│ Password: •••••••  "));
+
+    click_on(&mut state, "1  IMAGE");
+    click_on(&mut state, "Burn ↵");
+    state.handle_event(mouse(MouseEventKind::ScrollDown, 50, 10));
+    assert_eq!(state.section(), Section::Options);
+    assert!(state.take_commands().is_empty());
+
+    // Ctrl+C quits from here too.
+    state.handle_event(ctrl('c'));
+    assert!(state.should_quit());
+
+    // If the terminal is too small to show the pop-up, typing goes nowhere.
+    let mut state = asking_for_password(&dir);
+    draw_at(&mut state, 30, 8);
+    type_text(&mut state, "blind");
+    state.handle_event(key(KeyCode::Enter));
+    assert!(state.take_commands().is_empty());
+    assert!(screen_text(&mut state).contains("│ Password:  "));
+}
+
+#[test]
+fn the_password_never_reaches_the_log() {
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
+
+    /// Collects everything logged, like the log file does.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Captured {
+        type Writer = Captured;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(captured.clone())
+        .finish();
+
+    let dir = TempDir::populated();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut state = asking_for_password(&dir);
+        type_text(&mut state, "Tr0ub4dor&3");
+        // Log everything there is, the way a careless debug line would.
+        tracing::trace!(?state, "while typing");
+        state.handle_event(key(KeyCode::Enter));
+        let commands = state.take_commands();
+        tracing::debug!(?commands, ?state, "handing the password over");
+        state.password_requested();
+        tracing::info!(?state, "asked again");
+    });
+
+    let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+    assert!(
+        log.contains("handing the password over"),
+        "the capture works: {log}"
+    );
+    assert!(log.contains("Password(<redacted>)"), "{log}");
+    assert!(!log.contains("Tr0ub4dor"), "the password was logged: {log}");
+}
+
+#[test]
+fn the_password_pop_up_fits_the_minimum_size() {
+    let dir = TempDir::populated();
+    let mut state = asking_for_password(&dir);
+    type_text(&mut state, "hunter2");
+    state.handle_event(key(KeyCode::Enter));
+    state.take_commands();
+    state.password_requested();
+    type_text(&mut state, "abc");
+
+    let text = draw_at(&mut state, MIN_SIZE.0, MIN_SIZE.1).join("\n");
+    for needle in [
+        PASSWORD_TITLE,
+        "sudo needs your password to write to /dev/sdb.",
+        "│ Password: •••",
+        WRONG_PASSWORD,
+        "Esc cancel, nothing is written",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in\n{text}");
+    }
+}
+
 // -------------------------------------------------------------- Progress ---
 
 /// A write of `total` bytes of which `done` are written, started `secs`
@@ -2260,6 +2554,33 @@ fn every_screen(dir: &TempDir) -> Vec<(&'static str, WizardState)> {
     let mut help = on_drive(dir, "debian.iso");
     help.handle_event(ch('?'));
     screens.push(("help", help));
+
+    // The administrator-password pop-up in each of its phases.
+    let asking = |typed: &str, wrong_before: bool| {
+        let mut state = ready(dir);
+        state.begin_escalation("/dev/sdb".into());
+        state.password_requested();
+        if wrong_before {
+            type_text(&mut state, "nope");
+            state.handle_event(key(KeyCode::Enter));
+            state.take_commands();
+            state.password_requested();
+        }
+        type_text(&mut state, typed);
+        state
+    };
+    screens.push(("password", asking("", false)));
+    screens.push(("password typed", asking("hunter2", false)));
+    screens.push(("password wrong", asking("", true)));
+    let mut checking = asking("hunter2", false);
+    checking.handle_event(key(KeyCode::Enter));
+    screens.push(("password checking", checking));
+    let mut waiting = ready(dir);
+    waiting.begin_escalation("/dev/sdb".into());
+    for _ in 0..8 {
+        waiting.tick();
+    }
+    screens.push(("waiting for sudo", waiting));
 
     screens
 }
@@ -2933,6 +3254,12 @@ fn print_screens_for_readme() {
     state.handle_hash_update(HashUpdate::Finished(Ok(sha256(&data))));
     show("confirm", &mut state);
     state.handle_event(key(KeyCode::Esc));
+
+    state.begin_escalation("/dev/sdb".into());
+    state.password_requested();
+    type_text(&mut state, "not shown");
+    show("password", &mut state);
+    state.end_escalation();
 
     let now = Instant::now();
     let child = writing(now, 42, 1_800_000_000, 2_900_000_000);
