@@ -2,11 +2,10 @@ use std::{fmt::Display, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
 use is_terminal::IsTerminal;
-use itertools::Itertools;
 
-use crate::codec::{
-    compression::CompressionArg,
-    hash::{HashAlg, parse_hash_input},
+use crate::{
+    codec::{compression::CompressionArg, hash::HashAlg},
+    tui::hashing::parse_unambiguous_hash,
 };
 
 /// Burn an image to a disk.
@@ -145,23 +144,8 @@ fn parse_hash_arg(h: &str) -> Result<HashArg, String> {
     match h.to_lowercase().as_ref() {
         "ask" => Ok(HashArg::Ask),
         "skip" | "none" => Ok(HashArg::Skip),
-        _ => match parse_hash_input(h) {
-            Ok((alg, expected_hash)) => {
-                if alg.len() > 1 {
-                    Err(format!(
-                        "Ambiguous hash algorithm! Could be one of: {}. Please specify by \
-                         prepending [alg]- to your hash.",
-                        alg.iter().format(", ")
-                    ))
-                } else {
-                    Ok(HashArg::Hash {
-                        alg: alg[0],
-                        expected_hash,
-                    })
-                }
-            }
-            Err(e) => Err(format!("{e}")),
-        },
+        _ => parse_unambiguous_hash(h)
+            .map(|(alg, expected_hash)| HashArg::Hash { alg, expected_hash }),
     }
 }
 

@@ -12,10 +12,13 @@ use crate::{
         },
     },
     facade::{
-        Orchestrator, OrchestratorExt,
+        Orchestrator,
         workflow::{WorkflowState, hash::HashWorkflow},
     },
-    tui::cli::{BurnArgs, HashArg, HashOf},
+    tui::{
+        cli::{BurnArgs, HashArg, HashOf},
+        hashing::{HashCheck, HashVerdict, hasher_compression, start_hashing},
+    },
     util::runtime::RemoteSpawn,
 };
 
@@ -82,20 +85,15 @@ pub fn ask_hash(
 
     let hash_result = do_hashing(runtime, orc, &args.image, &params)?;
 
-    if hash_result.file_hash == params.expected_hash {
-        eprintln!("Disk image verified successfully!");
-    } else {
-        eprintln!("Hash did not match!");
-        eprintln!(
-            "  Expected: {}",
-            base16::encode_lower(&params.expected_hash)
-        );
-        eprintln!(
-            "    Actual: {}",
-            base16::encode_lower(&hash_result.file_hash)
-        );
-        eprintln!("Your disk image may be corrupted!");
-        exit(-1);
+    match params.judge(&hash_result.file_hash) {
+        HashVerdict::Match => eprintln!("Disk image verified successfully!"),
+        HashVerdict::Mismatch { expected, actual } => {
+            eprintln!("Hash did not match!");
+            eprintln!("  Expected: {expected}");
+            eprintln!("    Actual: {actual}");
+            eprintln!("Your disk image may be corrupted!");
+            exit(-1);
+        }
     }
 
     Ok(Some(hash_result))
@@ -189,10 +187,7 @@ fn ask_hasher_compression(
         .prompt()
     })?;
 
-    Ok(match ans {
-        HashOf::Raw => cf,
-        HashOf::Compressed => CompressionFormat::Identity,
-    })
+    Ok(hasher_compression(cf, ans))
 }
 
 #[tracing::instrument(skip_all, fields(path))]
@@ -202,21 +197,7 @@ fn do_hashing(
     path: &Path,
     params: &BeginHashParams,
 ) -> anyhow::Result<FileHashInfo> {
-    let wf = HashWorkflow {
-        file: path.to_owned(),
-        alg: params.alg,
-        compression: params.hasher_compression,
-    };
-
-    let result = runtime
-        .spawn(move || async move { orc.start_workflow_checked(wf).await })
-        .blocking_recv()
-        .expect("unexpectedly dropped!");
-
-    let w = match result {
-        Ok(r) => r,
-        Err((_, err)) => Err(err)?,
-    };
+    let w = start_hashing(runtime, orc, params.workflow(path))?;
 
     let progress_bar = ProgressBar::new(w.borrow().file_size_bytes());
     progress_bar.set_style(
@@ -244,12 +225,7 @@ fn do_hashing(
     })
 }
 
-#[derive(Debug)]
-struct BeginHashParams {
-    expected_hash: Vec<u8>,
-    alg: HashAlg,
-    hasher_compression: CompressionFormat,
-}
+type BeginHashParams = HashCheck;
 
 /// A signaling error for the outer loop.
 #[derive(Debug, thiserror::Error)]

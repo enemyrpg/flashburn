@@ -2,6 +2,7 @@
 
 pub mod cli;
 mod fancy_ui;
+mod hashing;
 mod simple_ui;
 mod targets;
 mod utils;
