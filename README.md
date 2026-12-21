@@ -71,9 +71,12 @@ cargo build --release
 
 ### Platform support
 
-flashburn targets **Linux**. The macOS code paths, the Nix flake and the AUR
-packaging are inherited from Caligula and are currently neither maintained nor
-tested in this fork.
+flashburn targets **Linux**. The macOS code paths are inherited from Caligula
+and are neither maintained nor tested in this fork.
+
+The scripts for building an Arch Linux (AUR) package live in
+[packaging/aur](./packaging/aur). They are adapted from Caligula and have not
+been used to publish a flashburn package yet.
 
 ## FAQ
 
@@ -196,10 +199,6 @@ and follow prompts in the terminal to allow the computer to fill in the blanks. 
 Because it's 🚀🚀🚀 BLAZING FAST 🚀🚀🚀 and 💾💾💾 MEMORY SAFE 💾💾💾 and 🦀🦀🦀 CRAB 🦀🦀🦀
 
 On a serious note, I just like the language.
-
-### Why Nix?
-
-It makes the CI more predictable.
 
 ### Why so many other dependencies?
 

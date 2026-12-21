@@ -6,15 +6,15 @@ Development of flashburn is done around the [GitHub repository](https://github.c
 
 ## Developer environment
 
-Installing [Nix](https://nixos.org/) is generally recommended, but technically not necessary. It's used to provide various development niceties, such as:
-- **A developer shell!** It has cross-compilation support for all cross-compilation targets supported on a given system. You can run `nix develop` or use [direnv](https://direnv.net/) to get your shell.
-- **A developer VM!** It can be used for emulating other architectures, and to simulate attaching and removing USB drives! See [its README](./nix/devvm/README.md) for more info.
-- **Continuous integration test running!** Provided through [NixOS VM tests](https://wiki.nixos.org/wiki/NixOS_VM_tests).
-- **CI reproduction!** The CI invokes Nix as well, and we treat it as the single source of truth for what works and what doesn't.
+This is a standard Cargo project, so the usual Rust tooling is all you need:
 
-However, if you can't install, or don't want to install Nix, this is a relatively standard Cargo project so you can use the standard Rust tooling to edit it.
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets
+```
 
-To perform linting checks locally, you can run `scripts/lint.sh` or `nix run .#lint-script`.
+To perform linting checks locally, you can run `scripts/lint.sh`. It needs [taplo](https://taplo.tamasfe.dev/) and a nightly `rustfmt`.
 
 ## Pull request process
 

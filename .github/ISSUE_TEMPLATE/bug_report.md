@@ -24,7 +24,7 @@ A clear and concise description of what you expected to happen.
 Please upload log files, and optionally a coredump, to aid in debugging the issue.
 
 ## How did you install `flashburn`?
-e.g. release binary, AUR, Nix, built from source
+e.g. release binary, AUR, built from source
 
 ## Additional context
 Add any other context about the problem here.

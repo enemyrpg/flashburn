@@ -1,6 +1,6 @@
 # Testing checklist before release
 
-All are to be done inside developer VM with 100MB files and 1GB USBs.
+All are to be done with 100MB files and 1GB USBs, on a machine or VM whose disks you can afford to lose.
 
 ```bash
 scripts/gen_test_files.sh 100000000 test.img

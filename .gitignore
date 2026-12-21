@@ -1,10 +1,8 @@
-.direnv
 *.bin
 *.json
 *.jsonl
 SHA256SUMS
 *.bz2
-flashburn*
 pid
 *.data
 *.old
@@ -27,11 +25,5 @@ proptest-regressions
 *.gz
 *.o
 *.a
-
-result
-result-info
-result-man
-
-.nixos-test-history
 
 *.sock
