@@ -14,8 +14,6 @@ use crate::{
 
 mod display;
 mod state;
-
-pub use display::Header;
 mod widgets;
 
 /// How often we refresh the display
@@ -31,8 +29,6 @@ where
     pub child_state: Watch<WVState>,
     pub terminal_events: T,
     pub log_paths: &'a LogPaths,
-    /// Optional strip drawn above the progress view.
-    pub header: Option<Header<'a>>,
 }
 
 /// Run the fancy TUI.
@@ -65,7 +61,6 @@ where
         events_iter,
         params.child_state,
         params.log_paths,
-        params.header,
     );
 }
 
@@ -95,7 +90,6 @@ fn draw_loop(
     events: impl IntoIterator<Item = UIEvent>,
     child: Watch<WVState>,
     log_paths: &LogPaths,
-    header: Option<Header<'_>>,
 ) {
     for ev in events {
         let child = child.borrow();
@@ -105,6 +99,6 @@ fn draw_loop(
         };
         state = new_state;
 
-        draw(&mut state, &child, terminal, log_paths, header).expect("Failed to write to terminal");
+        draw(&mut state, &child, terminal, log_paths).expect("Failed to write to terminal");
     }
 }

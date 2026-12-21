@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use ratatui::{
-    Frame, Terminal,
+    Terminal,
     layout::{Constraint, Direction, Layout, Rect},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
@@ -65,19 +65,12 @@ fn centered_rect(r: Rect, w: u16, h: u16) -> Rect {
         .split(popup_layout[1])[1]
 }
 
-/// Something drawn in a strip above the progress view, given how tall it is.
-pub type Header<'a> = (u16, &'a dyn Fn(&mut Frame, Rect));
-
 /// Draw the TUI.
-///
-/// If `header` is given, it is drawn at the top of the screen and the
-/// progress view takes the rest.
 pub fn draw(
     state: &mut State,
     child: &WVState,
     terminal: &mut Terminal<impl ratatui::backend::Backend<Error = std::io::Error>>,
     log_paths: &LogPaths,
-    header: Option<Header<'_>>,
 ) -> std::io::Result<()> {
     terminal.autoresize()?;
 
@@ -105,17 +98,7 @@ pub fn draw(
     };
 
     terminal.draw(|f| {
-        let area = match header {
-            Some((height, draw_header)) => {
-                let [top, rest] =
-                    Layout::vertical([Constraint::Length(height), Constraint::Min(0)])
-                        .areas(f.area());
-                draw_header(f, top);
-                rest
-            }
-            None => f.area(),
-        };
-        let layout = ComputedLayout::from(area);
+        let layout = ComputedLayout::from(f.area());
 
         f.render_widget(progress_bar.render(), layout.progress);
         f.render_stateful_widget(speed_chart, layout.graph, &mut state.graph_state);
