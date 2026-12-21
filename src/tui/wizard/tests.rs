@@ -17,11 +17,12 @@ use sha2::Digest as _;
 
 use super::{
     LoopExit, WizardBackend, WizardEvent,
+    chrome::text_width,
     confirm::{ConfirmFocus, ERASE_WARNING},
     run_loop,
     settings::Field,
     source::{EntryKind, SourceFocus, looks_like_hash_file, looks_like_image},
-    state::{Command, HashStatus, HashUpdate, Screen, Verification, WizardState},
+    state::{Command, HashStatus, HashUpdate, MIN_SIZE, Screen, Verification, WizardState},
     target::TargetFocus,
 };
 use crate::{
@@ -122,11 +123,15 @@ fn screen_lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
     let buffer = terminal.backend().buffer();
     (0..buffer.area.height)
         .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
+            let mut line = String::new();
+            let mut x = 0;
+            while x < buffer.area.width {
+                let symbol = buffer[(x, y)].symbol();
+                line.push_str(symbol);
+                // A double-width character also owns the cell after it.
+                x += text_width(symbol).max(1) as u16;
+            }
+            line.trim_end().to_owned()
         })
         .collect()
 }
@@ -235,7 +240,7 @@ fn source_renders_header_list_and_footer() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("raspios.img.xz") && l.contains("xz/LZMA image"))
+            .any(|l| l.contains("raspios.img.xz") && l.contains("xz image"))
     );
     assert!(
         lines
@@ -433,9 +438,20 @@ fn source_mouse_click_selects_then_confirms_and_wheel_scrolls() {
     state.handle_event(mouse(MouseEventKind::ScrollDown, 10, row));
     assert_eq!(state.source.selected_entry().unwrap().name, "debian.iso");
 
-    // A second click on the selected row confirms it.
+    // The row is selected again, but not by a click: one click is not
+    // enough to open it. It takes two clicks on the row.
+    state.handle_event(click(10, row));
+    assert_eq!(state.screen, Screen::Source);
     state.handle_event(click(10, row));
     assert_eq!(state.screen, Screen::Target);
+
+    // A key press between two clicks starts the count over.
+    let mut state = WizardState::new(dir.path().to_owned());
+    let row = row_of(&mut state, "debian.iso");
+    state.handle_event(click(10, row));
+    press(&mut state, &[KeyCode::Up, KeyCode::Down]);
+    state.handle_event(click(10, row));
+    assert_eq!(state.screen, Screen::Source);
 
     // Clicking a directory twice opens it.
     let mut state = WizardState::new(dir.path().to_owned());
@@ -657,8 +673,32 @@ fn target_mouse_click_selects_confirms_and_toggles() {
 
     let row = row_of(&mut state, "/dev/sdc");
     state.handle_event(click(20, row));
+    assert_eq!(state.screen, Screen::Target);
+    state.handle_event(click(20, row));
     assert_eq!(state.screen, Screen::Settings);
     assert_eq!(state.chosen_target.unwrap().name, "sdc");
+}
+
+#[test]
+fn one_click_on_the_preselected_disk_does_not_choose_it() {
+    let dir = TempDir::populated();
+    let mut state = on_target(&dir);
+
+    // The first disk is highlighted without the user having done anything.
+    assert_eq!(state.target.selected_disk().unwrap().name, "sdb");
+    let row = row_of(&mut state, "/dev/sdb");
+    state.handle_event(click(20, row));
+    assert_eq!(state.screen, Screen::Target);
+    assert!(state.chosen_target.is_none());
+
+    // A disk appearing between the clicks starts the count over, so a
+    // second click cannot land on a row that has just moved.
+    let mut plugged = disks();
+    plugged.push(fake_disk("sda", "New Stick", 8, Removable::Yes));
+    state.target.set_disks(plugged);
+    state.handle_event(click(20, row));
+    assert_eq!(state.screen, Screen::Target);
+    assert!(state.chosen_target.is_none());
 }
 
 // ----------------------------------------------------------------- Frame ---
@@ -723,22 +763,6 @@ fn q_quits_from_every_screen() {
     assert!(!state.should_quit());
     press(&mut state, &[KeyCode::Tab, KeyCode::Char('q')]);
     assert!(state.should_quit());
-}
-
-#[test]
-fn tiny_terminal_shows_a_message_instead_of_panicking() {
-    let dir = TempDir::populated();
-    let mut state = on_target(&dir);
-    for (w, h) in [(1, 1), (20, 5), (39, 30), (80, 9), (40, 10)] {
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal.draw(|f| state.render(f)).unwrap();
-        state.screen = Screen::Source;
-        terminal.draw(|f| state.render(f)).unwrap();
-        state.screen = Screen::Target;
-    }
-    let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
-    terminal.draw(|f| state.render(f)).unwrap();
-    assert!(screen_lines(&terminal)[0].contains("Terminal too small."));
 }
 
 // --------------------------------------------------------- Scripted backend
@@ -1547,4 +1571,486 @@ fn event_loop_reports_terminal_errors() {
     )
     .unwrap_err();
     assert!(err.to_string().ends_with("gone"), "{err}");
+}
+
+// ------------------------------------------------------- Sizes and help ---
+
+fn draw_at(state: &mut WizardState, width: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| state.render(f)).unwrap();
+    screen_lines(&terminal)
+}
+
+/// One wizard per distinct screen, including the modal ones.
+fn every_screen(dir: &TempDir) -> Vec<(&'static str, WizardState)> {
+    let mut screens = vec![
+        ("source", WizardState::new(dir.path().to_owned())),
+        ("target", on_target(dir)),
+        ("settings", on_settings(dir, "raspios.img.xz")),
+        ("confirm", on_confirm(dir)),
+    ];
+
+    let mut typing = WizardState::new(dir.path().to_owned());
+    typing.handle_event(key(KeyCode::Char('/')));
+    type_text(&mut typing, "deb");
+    screens.push(("source filter", typing));
+
+    let mut refused = on_settings(dir, "debian.iso");
+    press_next(&mut refused);
+    screens.push(("settings with message", refused));
+
+    let mut picker = on_settings(dir, "debian.iso");
+    focus_field(&mut picker, Field::HashFile);
+    picker.handle_event(key(KeyCode::Enter));
+    screens.push(("hash file picker", picker));
+
+    let hashing = |update: Option<HashUpdate>| {
+        let mut state = on_settings(dir, "debian.iso");
+        type_text(&mut state, &hex(&sha256(b"nope")));
+        press_next(&mut state);
+        if let Some(update) = update {
+            state.handle_hash_update(update);
+        }
+        state
+    };
+    screens.push((
+        "hashing",
+        hashing(Some(HashUpdate::Progress { done: 1, total: 3 })),
+    ));
+    screens.push((
+        "mismatch",
+        hashing(Some(HashUpdate::Finished(Ok(sha256(b"iso"))))),
+    ));
+    screens.push((
+        "hash failed",
+        hashing(Some(HashUpdate::Finished(Err("no".repeat(200))))),
+    ));
+
+    let mut failed = on_confirm(dir);
+    failed.report_start_failure("Not allowed to escalate".into());
+    screens.push(("confirm with error", failed));
+
+    let mut help = on_target(dir);
+    help.handle_event(key(KeyCode::Char('?')));
+    screens.push(("help", help));
+
+    screens
+}
+
+#[test]
+fn no_screen_panics_at_any_terminal_size() {
+    let dir = TempDir::populated();
+    fs::write(dir.path().join(format!("{}.iso", "long".repeat(60))), b"").unwrap();
+    fs::write(
+        dir.path()
+            .join("日本語のファイル名-とても長い名前のディスクイメージ.img"),
+        b"",
+    )
+    .unwrap();
+
+    for (name, mut state) in every_screen(&dir) {
+        for width in (0..=130).step_by(9).chain([MIN_SIZE.0 - 1, MIN_SIZE.0, 80]) {
+            for height in (0..=40).step_by(5).chain([MIN_SIZE.1 - 1, MIN_SIZE.1, 24]) {
+                let lines = draw_at(&mut state, width, height);
+                // Nothing may ever be drawn outside the terminal or leave
+                // the frame ragged.
+                for line in &lines {
+                    assert!(
+                        text_width(line) <= width as usize,
+                        "{name} at {width}x{height}: {line:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn too_small_terminal_shows_a_message_and_recovers_on_resize() {
+    let dir = TempDir::populated();
+    let mut state = on_confirm(&dir);
+
+    for (width, height) in [(MIN_SIZE.0 - 1, 40), (120, MIN_SIZE.1 - 1), (30, 8)] {
+        let lines = draw_at(&mut state, width, height);
+        assert!(lines[0].contains("Terminal too small."), "{lines:?}");
+        let text = lines.join("\n");
+        assert!(
+            text.contains(&format!("Need 60x20, have {width}x{height}.")),
+            "{text}"
+        );
+        assert!(!text.contains("Burn"), "{text}");
+    }
+
+    // While nothing can be seen, nothing can be done either, except quit.
+    press(&mut state, &[KeyCode::Right, KeyCode::Enter, KeyCode::Esc]);
+    state.handle_event(click(5, 5));
+    assert_eq!(state.screen, Screen::Confirm);
+    assert!(state.take_burn().is_none());
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Back);
+
+    // Growing the terminal brings the screen back as it was.
+    let text = draw_at(&mut state, MIN_SIZE.0, MIN_SIZE.1).join("\n");
+    assert!(
+        text.contains(" Confirm ") && text.contains("[ Burn ]"),
+        "{text}"
+    );
+    state.handle_event(key(KeyCode::Right));
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Burn);
+
+    draw_at(&mut state, 10, 3);
+    state.handle_event(key(KeyCode::Char('q')));
+    assert!(state.should_quit());
+}
+
+#[test]
+fn everything_essential_fits_in_the_minimum_size() {
+    let dir = TempDir::populated();
+    let (w, h) = MIN_SIZE;
+
+    let mut source = WizardState::new(dir.path().to_owned());
+    let lines = draw_at(&mut source, w, h);
+    assert!(
+        lines[0].contains("1 Source") && lines[0].contains("5 Progress"),
+        "{}",
+        lines[0]
+    );
+    let footer = lines.last().unwrap();
+    // Hints that do not fit are dropped, but never the global ones.
+    assert!(
+        footer.contains("↑↓ move") && footer.ends_with("? help  q quit"),
+        "{footer}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("raspios.img.xz") && l.contains("xz image"))
+    );
+
+    let mut target = on_target(&dir);
+    target.handle_event(key(KeyCode::Char('a')));
+    let text = draw_at(&mut target, w, h).join("\n");
+    assert!(
+        text.contains("/dev/nvme0n1") && text.contains("Internal SSD"),
+        "{text}"
+    );
+    assert!(
+        text.contains("549.8 GB") && text.contains("Removable"),
+        "{text}"
+    );
+    assert!(text.contains("[x] Show all disks"), "{text}");
+
+    // Settings with every optional row present and a message showing.
+    let mut settings = on_settings(&dir, "raspios.img.xz");
+    press_next(&mut settings);
+    let text = draw_at(&mut settings, w, h).join("\n");
+    for needle in [
+        "Compression",
+        "Hash file",
+        "Hash is of",
+        "Become root",
+        "[ Back ]  [ Next ]",
+        "Type the image's hash, or press Enter",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in\n{text}");
+    }
+
+    // The whole help overlay, frame included.
+    let mut help = on_target(&dir);
+    help.handle_event(key(KeyCode::Char('?')));
+    let lines = draw_at(&mut help, w, h);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("┌ Help ") && text.contains("└ any key closes "),
+        "{text}"
+    );
+    for needle in [
+        "quit (Ctrl+C while typing)",
+        "click twice to burn",
+        "scroll a list",
+    ] {
+        let line = lines.iter().find(|l| l.contains(needle));
+        assert!(
+            line.is_some_and(|l| l.contains(&format!("{needle} "))),
+            "{needle}\n{text}"
+        );
+    }
+
+    let mut confirm = on_confirm(&dir);
+    confirm.report_start_failure("Not allowed to escalate".into());
+    let text = draw_at(&mut confirm, w, h).join("\n");
+    for needle in [
+        "Device       /dev/sdb",
+        "Size         17.2 GB",
+        ERASE_WARNING,
+        "[ Back ]  [ Burn ]",
+        "Could not start writing: Not allowed to escalate",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in\n{text}");
+    }
+}
+
+#[test]
+fn long_names_and_paths_are_truncated_with_an_ellipsis() {
+    let dir = TempDir::populated();
+    let deep = dir.path().join("a-rather-long-directory-name/".repeat(6));
+    fs::create_dir_all(&deep).unwrap();
+    let long_name = format!("{}.iso", "very-long-image-name-".repeat(8));
+    fs::write(deep.join(&long_name), b"0123456789").unwrap();
+    fs::write(
+        deep.join("日本語のファイル名-とても長い名前のディスクイメージ-その二.img"),
+        b"",
+    )
+    .unwrap();
+
+    let mut state = WizardState::new(deep.clone());
+    let lines = draw_at(&mut state, 80, 20);
+    let text = lines.join("\n");
+    // The directory keeps its end, the file name its beginning, and the
+    // columns to the right of the name stay where they belong.
+    assert!(text.contains("Directory: …"), "{text}");
+    assert!(
+        lines[3].ends_with("a-rather-long-directory-name│"),
+        "{}",
+        lines[3]
+    );
+    let row = lines
+        .iter()
+        .find(|l| l.contains("very-long-image-name-"))
+        .unwrap();
+    assert!(row.contains("…") && row.contains("10 B image"), "{row}");
+    let row = lines.iter().find(|l| l.contains("日本語")).unwrap();
+    assert!(row.contains("…") && row.contains("0 B image"), "{row}");
+
+    // The same image all the way to Confirm.
+    state.source.select_by_name(Some(long_name.as_ref()));
+    state.handle_event(key(KeyCode::Enter));
+    let mut long_model = fake_disk(
+        "sdb",
+        &"Extremely Verbose Vendor ".repeat(6),
+        16,
+        Removable::Yes,
+    );
+    long_model.devnode = "/dev/disk/by-id/usb-Some_Very_Long_Identifier-0:0".into();
+    state.target.set_disks(vec![long_model]);
+    let lines = draw_at(&mut state, 80, 20);
+    assert!(
+        lines[3].starts_with("│Source: …") && lines[3].ends_with("(10 B)│"),
+        "{}",
+        lines[3]
+    );
+    let row = lines
+        .iter()
+        .find(|l| l.contains("Extremely Verbose"))
+        .unwrap();
+    assert!(
+        row.starts_with("│…") && row.contains("… 17.2 GB") && row.ends_with("yes      │"),
+        "{row}"
+    );
+
+    press(&mut state, &[KeyCode::Enter, KeyCode::Enter]);
+    let lines = draw_at(&mut state, 80, 20);
+    assert!(lines[3].starts_with("│Source: …"), "{}", lines[3]);
+    // Path and details share the line; both are shortened, neither is lost.
+    assert!(
+        lines[4].starts_with("│Target: …") && lines[4].contains("Identifier-0:0  (Extremely"),
+        "{}",
+        lines[4]
+    );
+    assert!(lines[4].ends_with("…)│"), "{}", lines[4]);
+    press_next(&mut state);
+    let lines = draw_at(&mut state, 80, 20);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("File         …") && l.ends_with(".iso │")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Model        Extremely") && l.contains("…")),
+        "{lines:#?}"
+    );
+
+    // Every body row is still closed by the frame.
+    for line in &lines[3..lines.len() - 2] {
+        assert!(line.starts_with('│') && line.ends_with('│'), "{line}");
+        assert_eq!(text_width(line), 80, "{line}");
+    }
+}
+
+#[test]
+fn sizes_use_the_same_units_on_every_screen() {
+    let dir = TempDir::populated();
+    fs::write(dir.path().join("one-mebibyte.img"), vec![0u8; 1 << 20]).unwrap();
+    let mut state = WizardState::new(dir.path().to_owned());
+
+    let text = screen_text(&mut state);
+    assert!(text.contains("1.0 MB image"), "{text}");
+    state
+        .source
+        .select_by_name(Some("one-mebibyte.img".as_ref()));
+    state.handle_event(key(KeyCode::Enter));
+    state.target.set_disks(disks());
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("(1.0 MB)") && text.contains("17.2 GB"),
+        "{text}"
+    );
+    state.handle_event(key(KeyCode::Enter));
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("(1.0 MB)") && text.contains("(Cruzer Blade, 17.2 GB)"),
+        "{text}"
+    );
+    state.handle_event(key(KeyCode::Enter));
+    press_next(&mut state);
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("Size         1.0 MB") && text.contains("Size         17.2 GB"),
+        "{text}"
+    );
+}
+
+#[test]
+fn question_mark_opens_help_on_every_screen_and_any_key_closes_it() {
+    let dir = TempDir::populated();
+    let screens = vec![
+        ("source", WizardState::new(dir.path().to_owned())),
+        ("target", on_target(&dir)),
+        ("confirm", on_confirm(&dir)),
+        ("settings", {
+            let mut state = on_settings(&dir, "debian.iso");
+            state.handle_event(key(KeyCode::Tab)); // off the text field
+            state
+        }),
+        ("hashing", {
+            let mut state = on_settings(&dir, "debian.iso");
+            type_text(&mut state, &hex(&sha256(b"iso")));
+            press_next(&mut state);
+            state
+        }),
+    ];
+
+    for (name, mut state) in screens {
+        let before = state.screen;
+        assert!(state.key_hints().contains(&("?", "help")), "{name}");
+        state.handle_event(key(KeyCode::Char('?')));
+        assert!(state.help_is_open(), "{name}");
+
+        let text = screen_text(&mut state);
+        assert!(
+            text.contains(" Help ") && text.contains("any key closes"),
+            "{name}:\n{text}"
+        );
+        assert!(
+            text.contains("Keyboard") && text.contains("Mouse"),
+            "{name}:\n{text}"
+        );
+        assert!(text.contains("click twice to burn"), "{name}:\n{text}");
+        assert!(text.contains("any key closes help"), "{name}:\n{text}");
+
+        // The key that closes the help does nothing else, not even `q`.
+        state.handle_event(key(KeyCode::Char('q')));
+        assert!(!state.help_is_open(), "{name}");
+        assert!(!state.should_quit(), "{name}");
+        assert_eq!(state.screen, before, "{name}");
+        assert!(!screen_text(&mut state).contains(" Help "), "{name}");
+
+        // A click closes it too, without clicking through.
+        state.handle_event(key(KeyCode::F(1)));
+        assert!(state.help_is_open(), "{name}");
+        state.handle_event(click(15, 0));
+        assert!(!state.help_is_open(), "{name}");
+        assert_eq!(state.screen, before, "{name}");
+
+        // Ctrl+C still quits with the help open.
+        state.handle_event(key(KeyCode::Char('?')));
+        state.handle_event(ctrl('c'));
+        assert!(state.should_quit(), "{name}");
+    }
+}
+
+#[test]
+fn while_typing_question_mark_is_text_and_f1_opens_help() {
+    let dir = TempDir::populated();
+
+    let mut state = WizardState::new(dir.path().to_owned());
+    state.handle_event(key(KeyCode::Char('/')));
+    state.handle_event(key(KeyCode::Char('?')));
+    assert!(!state.help_is_open());
+    assert!(screen_text(&mut state).contains("Filter: ?"));
+    assert_eq!(state.key_hints().last(), Some(&("F1", "help")));
+    state.handle_event(key(KeyCode::F(1)));
+    assert!(state.help_is_open());
+    state.handle_event(key(KeyCode::Esc));
+    assert!(!state.help_is_open());
+    // The filter being typed is untouched by opening and closing the help.
+    assert!(screen_text(&mut state).contains("Filter: ?"));
+
+    let mut state = on_settings(&dir, "debian.iso");
+    state.handle_event(key(KeyCode::Char('?')));
+    assert!(!state.help_is_open());
+    state.handle_event(key(KeyCode::F(1)));
+    assert!(state.help_is_open());
+}
+
+// ----------------------------------------------------------------- Docs ---
+
+/// Prints the wizard's screens as plain text, for pasting into the README:
+///
+/// ```sh
+/// cargo test print_screens_for_readme -- --ignored --nocapture
+/// ```
+///
+/// The directory and the disks are made up; everything else is exactly what
+/// the wizard draws.
+#[test]
+#[ignore = "prints documentation material, checks nothing"]
+fn print_screens_for_readme() {
+    let dir = TempDir::populated();
+    for name in ["alpha", "Zeta"] {
+        fs::remove_dir_all(dir.path().join(name)).unwrap();
+    }
+    for name in ["debian.iso", "raspios.img.xz", ".hidden.iso"] {
+        fs::remove_file(dir.path().join(name)).unwrap();
+    }
+    fs::create_dir(dir.path().join("Documents")).unwrap();
+    fs::create_dir(dir.path().join("old-images")).unwrap();
+    let image = "debian-13.2.0-amd64-netinst.iso";
+    let data = vec![7u8; 1 << 16];
+    fs::write(dir.path().join(image), &data).unwrap();
+    fs::write(
+        dir.path().join("raspios-lite-arm64.img.xz"),
+        vec![1u8; 1 << 14],
+    )
+    .unwrap();
+    write_sums_file(&dir, "SHA256SUMS", image, &data);
+
+    let show = |title: &str, state: &mut WizardState| {
+        println!("=== {title} [{}]", dir.path().display());
+        println!("{}", draw_at(state, 80, 22).join("\n"));
+    };
+
+    let mut state = WizardState::new(dir.path().to_owned());
+    state.source.select_by_name(Some(image.as_ref()));
+    show("source", &mut state);
+
+    state.handle_event(key(KeyCode::Enter));
+    state.target.set_disks(vec![
+        fake_disk("sdb", "SanDisk Ultra Fit", 29, Removable::Yes),
+        fake_disk("sdc", "Kingston DataTraveler 3.0", 58, Removable::Yes),
+        fake_disk("nvme0n1", "Internal SSD", 931, Removable::No),
+    ]);
+    show("target", &mut state);
+
+    state.handle_event(key(KeyCode::Enter));
+    show("settings", &mut state);
+
+    press_next(&mut state);
+    state.handle_hash_update(HashUpdate::Finished(Ok(sha256(&data))));
+    show("confirm", &mut state);
+
+    state.handle_event(key(KeyCode::Char('?')));
+    show("help", &mut state);
 }

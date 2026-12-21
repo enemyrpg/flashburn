@@ -10,7 +10,10 @@ use ratatui::{
 };
 
 use super::{
-    chrome::{ellipsize_start, row_at, selection_style, step_selection},
+    chrome::{
+        ellipsize_end, ellipsize_start, format_size, render_summary_line, row_at, selection_style,
+        step_selection, text_width,
+    },
     state::{Outcome, SourceImage},
 };
 use crate::{
@@ -20,6 +23,11 @@ use crate::{
 
 /// Rows moved per mouse wheel notch.
 const SCROLL_STEP: isize = 3;
+
+/// Column widths of the disk table; the model column takes what is left.
+const DEVICE_WIDTH: u16 = 16;
+const SIZE_WIDTH: u16 = 12;
+const REMOVABLE_WIDTH: u16 = 9;
 
 /// Label of the "show all disks" checkbox, without the box itself.
 const SHOW_ALL_LABEL: &str = "Show all disks";
@@ -49,6 +57,9 @@ pub struct TargetScreen {
     focus: TargetFocus,
     /// Where the list rows and the checkbox were last drawn, for mouse
     /// hit-testing.
+    /// The row the last mouse click landed on. A row is opened by clicking
+    /// it twice; a click on a row that was merely preselected only selects.
+    last_clicked: Option<usize>,
     rows_area: Rect,
     toggle_area: Rect,
 }
@@ -97,6 +108,7 @@ impl TargetScreen {
     }
 
     fn refresh_visible(&mut self) {
+        self.last_clicked = None;
         let previous = self.selected_disk().map(|d| d.devnode.clone());
         let old_index = self.table.selected().unwrap_or(0);
 
@@ -133,6 +145,7 @@ impl TargetScreen {
 
     /// React to a key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        self.last_clicked = None;
         match (key.code, self.focus) {
             (KeyCode::Up | KeyCode::Char('k'), _) => {
                 self.focus = TargetFocus::List;
@@ -161,8 +174,14 @@ impl TargetScreen {
     /// React to a mouse event.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Outcome {
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.move_by(-SCROLL_STEP),
-            MouseEventKind::ScrollDown => self.move_by(SCROLL_STEP),
+            MouseEventKind::ScrollUp => {
+                self.last_clicked = None;
+                self.move_by(-SCROLL_STEP)
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_clicked = None;
+                self.move_by(SCROLL_STEP)
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 if self.toggle_area.contains((mouse.column, mouse.row).into()) {
                     self.focus = TargetFocus::ShowAll;
@@ -179,10 +198,13 @@ impl TargetScreen {
                     return Outcome::Ignored;
                 };
                 self.focus = TargetFocus::List;
-                if self.table.selected() == Some(index) {
+                if self.last_clicked == Some(index) && self.table.selected() == Some(index) {
+                    self.last_clicked = None;
                     return self.choose();
                 }
                 self.table.select(Some(index));
+                self.last_clicked = Some(index);
+                return Outcome::Consumed;
             }
             _ => return Outcome::Ignored,
         }
@@ -215,29 +237,34 @@ impl TargetScreen {
         ])
         .areas(inner);
 
-        render_source_line(frame, source_area, source);
+        render_summary_line(
+            frame,
+            source_area,
+            "Source: ",
+            source.map(|s| (s.path.to_string_lossy().into_owned(), s.describe())),
+        );
 
+        let model_width = (table_area.width as usize)
+            .saturating_sub((DEVICE_WIDTH + SIZE_WIDTH + REMOVABLE_WIDTH + 3) as usize);
         let rows = self.visible.iter().map(|d| {
             Row::new([
-                d.devnode.to_string_lossy().into_owned(),
-                d.model.to_string(),
-                d.size.to_string(),
-                d.target_type.to_string(),
+                ellipsize_start(&d.devnode.to_string_lossy(), DEVICE_WIDTH as usize),
+                ellipsize_end(&d.model.to_string(), model_width),
+                target_size_label(d),
                 d.removable.to_string(),
             ])
         });
         let table = Table::new(
             rows,
             [
-                Constraint::Length(16),
+                Constraint::Length(DEVICE_WIDTH),
                 Constraint::Fill(1),
-                Constraint::Length(14),
-                Constraint::Length(9),
-                Constraint::Length(9),
+                Constraint::Length(SIZE_WIDTH),
+                Constraint::Length(REMOVABLE_WIDTH),
             ],
         )
         .header(
-            Row::new(["Device", "Model", "Size", "Type", "Removable"])
+            Row::new(["Device", "Model", "Size", "Removable"])
                 .style(Style::new().fg(Color::DarkGray)),
         )
         .row_highlight_style(selection_style(self.focus == TargetFocus::List));
@@ -274,7 +301,7 @@ impl TargetScreen {
             "[{}] {SHOW_ALL_LABEL}",
             if self.show_all { 'x' } else { ' ' }
         );
-        let width = (checkbox.chars().count() as u16).min(area.width);
+        let width = (text_width(&checkbox) as u16).min(area.width);
         self.toggle_area = Rect { width, ..area };
 
         let checkbox_style = if self.focus == TargetFocus::ShowAll {
@@ -298,21 +325,10 @@ impl TargetScreen {
     }
 }
 
-/// Draw the one-line summary of the chosen source image.
-fn render_source_line(frame: &mut Frame, area: Rect, source: Option<&SourceImage>) {
-    let label = "Source: ";
-    let mut spans = vec![Span::styled(label, Style::new().fg(Color::DarkGray))];
-    match source {
-        Some(source) => {
-            let details = format!("  ({})", source.describe());
-            let room = (area.width as usize).saturating_sub(label.len() + details.chars().count());
-            spans.push(Span::styled(
-                ellipsize_start(&source.path.to_string_lossy(), room),
-                Style::new().add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::raw(details));
-        }
-        None => spans.push(Span::raw("none selected")),
+/// The size of `target` as shown on every wizard screen.
+pub fn target_size_label(target: &WriteTarget) -> String {
+    match target.size.bytes() {
+        Some(bytes) => format_size(bytes),
+        None => "unknown size".into(),
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

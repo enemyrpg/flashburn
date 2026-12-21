@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bytesize::ByteSize;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
@@ -16,13 +15,20 @@ use ratatui::{
 };
 
 use super::{
-    chrome::{ellipsize_start, row_at, selection_style, step_selection},
+    chrome::{
+        ellipsize_end, ellipsize_start, format_size, row_at, selection_style, step_selection,
+        text_width,
+    },
     state::{Outcome, SourceImage},
 };
 use crate::codec::compression::CompressionFormat;
 
 /// File extensions (lowercase) treated as uncompressed disk images.
 const IMAGE_EXTENSIONS: &[&str] = &["iso", "img", "raw", "bin", "dd", "wic", "usb"];
+
+/// Column widths of the file table; the name column takes what is left.
+const SIZE_WIDTH: u16 = 10;
+const TYPE_WIDTH: u16 = 10;
 
 /// Rows moved per mouse wheel notch or PageUp/PageDown press.
 const SCROLL_STEP: isize = 3;
@@ -97,8 +103,16 @@ impl Entry {
             EntryKind::Image if purpose == BrowseFor::HashFile => "hash file".into(),
             EntryKind::Parent | EntryKind::Dir => "directory".into(),
             EntryKind::Other => String::new(),
-            EntryKind::Image => match CompressionFormat::detect_from_path(&self.name) {
-                Some(cf) if !cf.is_identity() => format!("{cf} image"),
+            // Compressed images are labelled by their extension ("xz image"),
+            // which is shorter than the format's full name.
+            EntryKind::Image => match Path::new(&self.name)
+                .extension()
+                .and_then(OsStr::to_str)
+                .map(str::to_lowercase)
+            {
+                Some(ext) if !CompressionFormat::detect_from_extension(&ext).is_identity() => {
+                    format!("{ext} image")
+                }
                 _ => "image".into(),
             },
         }
@@ -131,6 +145,9 @@ pub struct SourceScreen {
     show_hidden: bool,
     /// Last error, shown until the next successful action.
     message: Option<String>,
+    /// The row the last mouse click landed on. A row is opened by clicking
+    /// it twice; a click on a row that was merely preselected only selects.
+    last_clicked: Option<usize>,
     /// Where the list rows were last drawn, for mouse hit-testing.
     rows_area: Rect,
 }
@@ -221,6 +238,7 @@ impl SourceScreen {
             input: String::new(),
             show_hidden: false,
             message: None,
+            last_clicked: None,
             rows_area: Rect::default(),
         };
         if !screen.open_dir(&dir) {
@@ -301,6 +319,7 @@ impl SourceScreen {
 
     /// Recompute which rows are visible and reset the highlight to the top.
     fn refilter(&mut self) {
+        self.last_clicked = None;
         let needle = if self.input_is_path() {
             String::new()
         } else {
@@ -396,6 +415,7 @@ impl SourceScreen {
 
     /// React to a key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        self.last_clicked = None;
         match self.focus {
             SourceFocus::Input => self.handle_key_input(key),
             SourceFocus::List => self.handle_key_list(key),
@@ -482,8 +502,14 @@ impl SourceScreen {
     /// React to a mouse event.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Outcome {
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.move_by(-SCROLL_STEP),
-            MouseEventKind::ScrollDown => self.move_by(SCROLL_STEP),
+            MouseEventKind::ScrollUp => {
+                self.last_clicked = None;
+                self.move_by(-SCROLL_STEP)
+            }
+            MouseEventKind::ScrollDown => {
+                self.last_clicked = None;
+                self.move_by(SCROLL_STEP)
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some(index) = row_at(
                     self.rows_area,
@@ -495,10 +521,13 @@ impl SourceScreen {
                     return Outcome::Ignored;
                 };
                 self.focus = SourceFocus::List;
-                if self.table.selected() == Some(index) {
+                if self.last_clicked == Some(index) && self.table.selected() == Some(index) {
+                    self.last_clicked = None;
                     return self.activate();
                 }
                 self.table.select(Some(index));
+                self.last_clicked = Some(index);
+                return Outcome::Consumed;
             }
             _ => return Outcome::Ignored,
         }
@@ -551,23 +580,25 @@ impl SourceScreen {
             dir_area,
         );
 
+        let name_width =
+            (table_area.width as usize).saturating_sub((SIZE_WIDTH + TYPE_WIDTH + 2) as usize);
         let rows = self.visible.iter().map(|&i| {
             let entry = &self.entries[i];
             let (name, style) = match entry.kind {
                 EntryKind::Parent | EntryKind::Dir => (
-                    format!("{}/", entry.name),
+                    format!(
+                        "{}/",
+                        ellipsize_end(&entry.name, name_width.saturating_sub(1))
+                    ),
                     Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
                 ),
                 EntryKind::Image => (
-                    entry.name.clone(),
+                    ellipsize_end(&entry.name, name_width),
                     Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
                 ),
-                EntryKind::Other => (entry.name.clone(), Style::new()),
+                EntryKind::Other => (ellipsize_end(&entry.name, name_width), Style::new()),
             };
-            let size = entry
-                .size
-                .map(|s| ByteSize::b(s).to_string())
-                .unwrap_or_default();
+            let size = entry.size.map(format_size).unwrap_or_default();
             Row::new([
                 Cell::from(name),
                 Cell::from(Line::from(size).right_aligned()),
@@ -580,8 +611,8 @@ impl SourceScreen {
             rows,
             [
                 Constraint::Fill(1),
-                Constraint::Length(10),
-                Constraint::Length(20),
+                Constraint::Length(SIZE_WIDTH),
+                Constraint::Length(TYPE_WIDTH),
             ],
         )
         .header(Row::new(["Name", "      Size", "Type"]).style(Style::new().fg(Color::DarkGray)))
@@ -625,7 +656,7 @@ impl SourceScreen {
                 &self.input,
                 (area.width as usize).saturating_sub(label.len() + 1),
             );
-            let cursor_x = area.x + (label.len() + shown.chars().count()) as u16;
+            let cursor_x = area.x + (label.len() + text_width(&shown)) as u16;
             if cursor_x < area.right() {
                 frame.set_cursor_position((cursor_x, area.y));
             }

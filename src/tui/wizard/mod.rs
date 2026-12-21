@@ -52,6 +52,10 @@ const TICK_PERIOD: Duration = Duration::from_millis(250);
 /// flow can be exercised without touching a real disk.
 const DEV_FILE_TARGET_VAR: &str = "FLASHBURN_DEV_FILE_TARGET";
 
+/// Debug builds only: if set, the wizard panics right after its first draw,
+/// to check that a panic gives the terminal back.
+const DEV_PANIC_VAR: &str = "FLASHBURN_DEV_PANIC";
+
 /// Something the wizard's event loop reacts to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WizardEvent {
@@ -180,6 +184,10 @@ pub fn main(
         let plan = {
             let (mut events, events_stopped) = spawn_event_task(&runtime);
             let mut tui = WizardTerminal::enter()?;
+            if cfg!(debug_assertions) && std::env::var_os(DEV_PANIC_VAR).is_some() {
+                tui.terminal().draw(|frame| state.render(frame))?;
+                panic!("{DEV_PANIC_VAR} is set");
+            }
             let exit = run_loop(
                 tui.terminal(),
                 &mut state,

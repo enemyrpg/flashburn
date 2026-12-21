@@ -13,9 +13,10 @@ use ratatui::{
 };
 
 use super::{
-    chrome::{button, ellipsize_start},
+    chrome::{button, ellipsize_end, ellipsize_start, render_summary_line, text_width},
     source::{BrowseFor, SourceScreen},
     state::{Outcome, SourceImage},
+    target::target_size_label,
 };
 use crate::{
     codec::compression::{AVAILABLE_FORMATS, CompressionFormat},
@@ -527,7 +528,7 @@ impl SettingsScreen {
             target.map(|t| {
                 (
                     t.devnode.to_string_lossy().into_owned(),
-                    format!("{}, {}", t.model, t.size),
+                    format!("{}, {}", t.model, target_size_label(t)),
                 )
             }),
         );
@@ -555,7 +556,7 @@ impl SettingsScreen {
                 Field::HashFile => {
                     let row = next_row();
                     let value = match &self.hash_file {
-                        Some(file) => file.file_name.clone(),
+                        Some(file) => ellipsize_end(&file.file_name, 30),
                         None => "none".into(),
                     };
                     self.render_row(
@@ -680,7 +681,7 @@ impl SettingsScreen {
             let shown = if text.is_empty() {
                 0
             } else {
-                text.chars().count().min(room)
+                text_width(&text).min(room)
             };
             let cursor_x = value_x + shown as u16;
             if cursor_x < row.right() {
@@ -713,7 +714,7 @@ impl SettingsScreen {
         // Line the note up with the field values, unless it is too long to
         // fit there.
         let full_indent = 2 + LABEL_WIDTH as usize;
-        let spare = (row.width as usize).saturating_sub(text.chars().count());
+        let spare = (row.width as usize).saturating_sub(text_width(&text));
         let indent = " ".repeat(full_indent.min(spare));
         frame.render_widget(
             Paragraph::new(Line::from(vec![
@@ -744,30 +745,4 @@ impl SettingsScreen {
         self.field_areas.push((back_area, Field::Back));
         self.field_areas.push((next_area, Field::Next));
     }
-}
-
-/// Draw a `label path  (details)` line, shortening the path to fit.
-pub fn render_summary_line(
-    frame: &mut Frame,
-    area: Rect,
-    label: &str,
-    value: Option<(String, String)>,
-) {
-    let mut spans = vec![Span::styled(
-        label.to_owned(),
-        Style::new().fg(Color::DarkGray),
-    )];
-    match value {
-        Some((path, details)) => {
-            let details = format!("  ({details})");
-            let room = (area.width as usize).saturating_sub(label.len() + details.chars().count());
-            spans.push(Span::styled(
-                ellipsize_start(&path, room),
-                Style::new().add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::raw(details));
-        }
-        None => spans.push(Span::raw("none selected")),
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

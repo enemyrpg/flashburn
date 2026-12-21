@@ -16,11 +16,11 @@ use ratatui::{
 };
 
 use super::{
-    chrome,
+    chrome::{self, format_size},
     confirm::{ConfirmScreen, Summary},
     settings::{HashPlan, SettingsScreen},
     source::SourceScreen,
-    target::TargetScreen,
+    target::{TargetScreen, target_size_label},
 };
 use crate::{
     codec::{compression::CompressionFormat, hash::HashAlg},
@@ -33,10 +33,15 @@ use crate::{
 };
 
 /// Smallest terminal the wizard will try to lay itself out in.
-const MIN_SIZE: (u16, u16) = (40, 10);
+///
+/// Every screen fits in this without dropping anything; 80 by 24 is roomy.
+pub const MIN_SIZE: (u16, u16) = (60, 20);
 
 /// Height of the step header, including its rule.
 pub const HEADER_HEIGHT: u16 = 2;
+
+/// `(key, action)` pairs for the footer.
+pub type Hints = Vec<(&'static str, &'static str)>;
 
 /// The steps of the wizard, in the order the user walks through them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,8 +115,10 @@ impl SourceImage {
     /// Human-readable size and compression, e.g. `1.2 GB, gzip compressed`.
     pub fn describe(&self) -> String {
         match self.compression {
-            Some(cf) if !cf.is_identity() => format!("{}, {cf} compressed", self.size),
-            _ => self.size.to_string(),
+            Some(cf) if !cf.is_identity() => {
+                format!("{}, {cf} compressed", format_size(self.size.as_u64()))
+            }
+            _ => format_size(self.size.as_u64()),
         }
     }
 }
@@ -230,6 +237,10 @@ pub struct WizardState {
     commands: Vec<Command>,
     burn: Option<BurnPlan>,
     quit: bool,
+    /// Whether the key and mouse reference is shown on top of the screen.
+    help_open: bool,
+    /// Whether the last draw found the terminal too small to show anything.
+    too_small: bool,
     /// Where each header step was last drawn, for mouse hit-testing.
     step_areas: Vec<(Rect, Screen)>,
 }
@@ -251,6 +262,8 @@ impl WizardState {
             commands: Vec::new(),
             burn: None,
             quit: false,
+            help_open: false,
+            too_small: false,
             step_areas: Vec::new(),
         }
     }
@@ -361,6 +374,26 @@ impl WizardState {
             return;
         }
 
+        // Nothing but quitting works while the screen cannot be shown: the
+        // user must not act on a form they cannot see.
+        if self.too_small {
+            if key.code == KeyCode::Char('q') {
+                self.quit = true;
+            }
+            return;
+        }
+
+        // While the help is open, any key just closes it.
+        if self.help_open {
+            self.help_open = false;
+            return;
+        }
+        // F1 works everywhere; `?` only where it is not text being typed.
+        if key.code == KeyCode::F(1) {
+            self.help_open = true;
+            return;
+        }
+
         if self.verification.is_some() {
             self.handle_key_verification(key);
             return;
@@ -377,6 +410,7 @@ impl WizardState {
         if self.apply(outcome) == Outcome::Ignored {
             match key.code {
                 KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('?') => self.help_open = true,
                 KeyCode::Esc | KeyCode::Backspace => self.go_back(),
                 _ => (),
             }
@@ -388,6 +422,7 @@ impl WizardState {
         let running = matches!(self.verification, Some(Verification::Running { .. }));
         match key.code {
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.help_open = true,
             KeyCode::Esc | KeyCode::Backspace => self.dismiss_verification(),
             KeyCode::Enter if !running => self.dismiss_verification(),
             _ => (),
@@ -405,6 +440,15 @@ impl WizardState {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.too_small {
+            return;
+        }
+        if self.help_open {
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                self.help_open = false;
+            }
+            return;
+        }
         // The hash check is modal: it is left with the keyboard.
         if self.verification.is_some() {
             return;
@@ -517,7 +561,8 @@ impl WizardState {
         {
             return Some(format!(
                 "The image ({}) is larger than the target ({}). Pick a larger disk.",
-                source.size, target.size
+                format_size(source.size.as_u64()),
+                target_size_label(target)
             ));
         }
         None
@@ -558,9 +603,9 @@ impl WizardState {
         Summary {
             source: source.path.to_string_lossy().into_owned(),
             size: if compression.is_identity() {
-                source.size.to_string()
+                format_size(source.size.as_u64())
             } else {
-                format!("{} (compressed)", source.size)
+                format!("{} (compressed)", format_size(source.size.as_u64()))
             },
             compression: compression.to_string(),
             hash: match &self.hash_status {
@@ -570,7 +615,7 @@ impl WizardState {
             hash_verified: matches!(self.hash_status, Some(HashStatus::Verified(_))),
             target: target.devnode.to_string_lossy().into_owned(),
             model: target.model.to_string(),
-            target_size: target.size.to_string(),
+            target_size: target_size_label(target),
             blocker: self.blocker(),
         }
     }
@@ -578,13 +623,19 @@ impl WizardState {
     /// Draw the whole wizard: header, the current screen and the footer.
     pub fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        if area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1 {
+        self.too_small = area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1;
+        if self.too_small {
             self.step_areas.clear();
             frame.render_widget(
                 Paragraph::new(vec![
                     Line::from("Terminal too small."),
-                    Line::from(format!("Need at least {}x{}.", MIN_SIZE.0, MIN_SIZE.1)),
-                ]),
+                    Line::from("Enlarge the window, or press q to quit."),
+                    Line::from(format!(
+                        "Need {}x{}, have {}x{}.",
+                        MIN_SIZE.0, MIN_SIZE.1, area.width, area.height
+                    )),
+                ])
+                .wrap(Wrap { trim: true }),
                 area,
             );
             return;
@@ -620,12 +671,24 @@ impl WizardState {
             }
         }
 
-        chrome::render_footer(frame, footer, &self.key_hints());
+        let (hints, global) = self.footer_hints();
+        chrome::render_footer(frame, footer, &hints, &global);
+
+        if self.help_open {
+            chrome::render_help(frame, area);
+        }
     }
 
-    /// Key bindings that currently do something, for the footer.
-    pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
-        let (mut hints, typing) = match (&self.verification, self.screen) {
+    /// Key bindings for the footer: the ones specific to what is on screen,
+    /// and the global ones.
+    ///
+    /// While text is being typed, `?` and `q` are text, so the global
+    /// bindings fall back to the keys that still work.
+    fn footer_hints(&self) -> (Hints, Hints) {
+        if self.help_open {
+            return (vec![("any key", "closes help")], Vec::new());
+        }
+        let (hints, typing) = match (&self.verification, self.screen) {
             (Some(Verification::Running { .. }), _) => (vec![("Esc", "cancel")], false),
             (Some(_), _) => (vec![("Enter", "back to settings")], false),
             (None, Screen::Source) => (self.source.key_hints(), self.source.is_typing()),
@@ -634,10 +697,26 @@ impl WizardState {
             (None, Screen::Confirm) => (self.confirm.key_hints(), false),
             (None, Screen::Progress) => (Vec::new(), false),
         };
-        if !typing {
-            hints.push(("q", "quit"));
-        }
+        let global = if typing {
+            vec![("F1", "help")]
+        } else {
+            vec![("?", "help"), ("q", "quit")]
+        };
+        (hints, global)
+    }
+
+    /// Every key binding that currently does something.
+    #[cfg(test)]
+    pub fn key_hints(&self) -> Hints {
+        let (mut hints, global) = self.footer_hints();
+        hints.extend(global);
         hints
+    }
+
+    /// Whether the help overlay is showing.
+    #[cfg(test)]
+    pub fn help_is_open(&self) -> bool {
+        self.help_open
     }
 }
 
@@ -663,8 +742,8 @@ fn render_verification(frame: &mut Frame, area: Rect, verification: &Verificatio
                 Paragraph::new(format!(
                     "Computing the {} hash of the image: {} of {}",
                     check.alg,
-                    ByteSize::b(*done),
-                    ByteSize::b(*total)
+                    format_size(*done),
+                    format_size(*total)
                 )),
                 text_area,
             );

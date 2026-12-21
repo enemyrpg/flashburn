@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use super::{
-    chrome::{button, ellipsize_start},
+    chrome::{button, ellipsize_end, ellipsize_start},
     state::Outcome,
 };
 
@@ -164,12 +164,15 @@ impl ConfirmScreen {
         let dim = Style::new().fg(Color::DarkGray);
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let room = (inner.width as usize).saturating_sub(16);
-        let line = |label: &str, value: &str, style: Style| {
+        // Paths keep their end when shortened, everything else its start.
+        let line = |label: &str, value: String, style: Style| {
             Line::from(vec![
                 Span::styled(format!("  {label:<13}"), dim),
-                Span::styled(ellipsize_start(value, room), style),
+                Span::styled(value, style),
             ])
         };
+        let path = |value: &str| ellipsize_start(value, room);
+        let text = |value: &str| ellipsize_end(value, room);
         let hash_style = if summary.hash_verified {
             Style::new().fg(Color::Green)
         } else {
@@ -178,14 +181,14 @@ impl ConfirmScreen {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::styled("Image", bold),
-                line("File", &summary.source, bold),
-                line("Size", &summary.size, Style::new()),
-                line("Compression", &summary.compression, Style::new()),
-                line("Hash", &summary.hash, hash_style),
+                line("File", path(&summary.source), bold),
+                line("Size", text(&summary.size), Style::new()),
+                line("Compression", text(&summary.compression), Style::new()),
+                line("Hash", text(&summary.hash), hash_style),
                 Line::styled("Target", bold),
-                line("Device", &summary.target, bold),
-                line("Model", &summary.model, Style::new()),
-                line("Size", &summary.target_size, Style::new()),
+                line("Device", path(&summary.target), bold),
+                line("Model", text(&summary.model), Style::new()),
+                line("Size", text(&summary.target_size), Style::new()),
             ]),
             summary_area,
         );
@@ -237,13 +240,10 @@ impl ConfirmScreen {
 
         if let Some(error) = &self.error {
             frame.render_widget(
-                Paragraph::new(vec![
-                    Line::default(),
-                    Line::styled(
-                        format!("Could not start writing: {error}"),
-                        Style::new().fg(Color::Red),
-                    ),
-                ])
+                Paragraph::new(Line::styled(
+                    format!("Could not start writing: {error}"),
+                    Style::new().fg(Color::Red),
+                ))
                 .wrap(Wrap { trim: false }),
                 message_area,
             );
