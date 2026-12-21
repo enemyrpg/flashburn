@@ -162,8 +162,8 @@ as a solid block.
 - **Checksum file** – pick a different file to take the hash from.
 - **Hash is of** – shown for compressed images only: whether the hash is of
   the compressed file (the usual case) or of its decompressed contents.
-- **Run as root** – what to do when the drive is not writable by you: ask
-  first, always use sudo/doas/su, or never.
+- **Run as root** – what to do when the drive is not writable by you; see
+  [Root access](#root-access).
 
 ### Burn
 
@@ -204,6 +204,62 @@ Then flashburn asks:
 press `y`, or move to **Erase and burn** and press Enter, or click it twice –
 the first click only focuses it.
 
+### Root access
+
+Writing to a drive usually needs root, and flashburn is meant to be started as
+your normal user. What happens after you confirm depends on **Run as root**:
+
+With **ask** or **always**, flashburn uses `sudo` and stays on its own screen.
+If `sudo` needs no password (it is configured that way, or you authenticated a
+moment ago) the write simply starts. Otherwise a pop-up asks for it:
+
+```
+ flashburn 0.1.0                                                                    Ctrl+C quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd64-net… │ │ Options                   the defaults are fine for most images │
+│ 65.5 KB · ISO · SHA-256  │ │ > Compression          auto   none   gz   bz2   xz   lz4   zst  │
+╰──────────────────────────╯ │   auto goes by the file name: not compressed.                   │
+╭ 2  DRIVE ───────────── ✓ ╮ │                                                                 │
+│ SanDisk Ultra Fit · /de… │ │   Checksum                            SHA-256 07dcb6d1…ea9b2163 │
+│ 31.1 GB · remova╭ Administrator password ──────────────────────────────────╮hange or clear.  │
+╰─────────────────│                                                          │                 │
+╭ 3  OPTIONS ─────│ sudo needs your password to write to /dev/sdb.           │      SHA256SUMS │
+│ Defaults        │                                                          │hecksum.         │
+│ SHA-256 from SHA│ Password: •••••••••                                      │                 │
+╰─────────────────│                                                          │ always   never  │
+                  │                                                          │ the drive.      │
+                  │ Enter continue    Esc cancel, nothing is written         │                 │
+                  ╰──────────────────────────────────────────────────────────╯                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+           Burn ↵            │                                                                 │
+                             │                                                                 │
+                             ╰─────────────────────────────────────────────────────────────────╯
+ Enter continue   Esc cancel
+```
+
+What you type is shown as bullets. A wrong password says so and lets you try
+again, as often as `sudo` allows; Esc cancels with nothing written. The
+confirmation was your go-ahead, so there is no separate "use sudo?" question.
+
+With **never**, flashburn does not try, and tells you that it may not write to
+the drive.
+
+The password goes to `sudo` and nowhere else: flashburn runs `sudo -A` with
+itself as the askpass helper, and the helper gets the password from the
+wizard over a private socket in a directory only you can open. It is kept in
+memory that is wiped afterwards and is never written to the log, to a file,
+to the environment or to a command line. A `SUDO_ASKPASS` of your own is not
+used by the wizard.
+
+If there is no `sudo`, flashburn falls back to `doas`, `run0` or `su`. They
+can only ask for a password on the terminal itself, so flashburn leaves its
+screen for the prompt, says why, and comes back afterwards.
+
 ### Progress
 
 ```
@@ -235,9 +291,8 @@ the first click only focuses it.
  q stop
 ```
 
-flashburn writes the image and then reads the drive back to verify it. If the
-drive needed root, the password prompt appears on the normal terminal screen
-before this. When it says Done, press `q` to quit. Pressing `q` while a write
+flashburn writes the image and then reads the drive back to verify it. When it
+says Done, press `q` to quit. Pressing `q` while a write
 is running asks first, because stopping leaves the drive half written. A
 failure is shown in red with the reason and the path of the log file.
 

@@ -35,6 +35,12 @@ Forked from Caligula 0.5.0-rc.2. Compared with it:
   explicitly skip verification.
 - The image is checked against its hash before the confirmation, with a
   progress bar and the option to cancel. A mismatch shows both values.
+- The wizard asks for the `sudo` password in a pop-up of its own instead of
+  leaving the screen for a terminal prompt. It runs `sudo -A` with itself as
+  the askpass helper over a private socket; the password is masked, kept in
+  memory that is wiped afterwards and never logged. If `sudo` needs no
+  password, nothing is asked. With `doas`, `run0` or `su` the screen is
+  handed over for their prompt and taken back.
 - Mouse support in the wizard: clicking cards, rows, drives, option values
   and buttons, and scrolling lists with the wheel.
 - The wizard uses the terminal's own colours only (default foreground and
