@@ -16,6 +16,36 @@ cargo clippy --all-targets
 
 To perform linting checks locally, you can run `scripts/lint.sh`. It needs [taplo](https://taplo.tamasfe.dev/) and a nightly `rustfmt`.
 
+### Trying the wizard without a real disk
+
+Debug builds (plain `cargo build` / `cargo run`) understand two environment
+variables that release builds ignore:
+
+- `FLASHBURN_DEV_FILE_TARGET=/path/to/file` adds that file to the wizard's
+  list of targets, so the whole flow, including the write and the
+  verification, can be run against a scratch file. The path must be an
+  existing regular file; device nodes are refused.
+
+  ```sh
+  truncate -s 0 /tmp/target.img
+  FLASHBURN_DEV_FILE_TARGET=/tmp/target.img cargo run -- some-image.iso
+  ```
+
+- `FLASHBURN_DEV_PANIC=1` makes the wizard panic right after its first draw,
+  to check that a panic gives the terminal back (alternate screen, mouse
+  capture and raw mode all off).
+
+The wizard's screens are pure functions of its state and are tested against
+ratatui's `TestBackend` in `src/tui/wizard/tests.rs`. The plain-text screens
+in the README come from one of those tests:
+
+```sh
+cargo test print_screens_for_readme -- --ignored --nocapture
+```
+
+After changing `--help` output, run `scripts/regenerate_readme.py
+target/debug/flashburn` from the repository root.
+
 ## Pull request process
 
 Once you've made your changes and have submitted your PR, **please try to ensure all checks pass!** However, if it makes sense to merge something before all checks are green (for example, due to known CI failures), that's fine.
