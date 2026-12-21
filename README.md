@@ -1,8 +1,8 @@
 # flashburn
 
 _flashburn_ is a user-friendly, lightweight terminal tool for writing disk
-images to USB sticks and SD cards. Run it, pick an image, pick a disk, confirm,
-and watch it write and verify.
+images to USB sticks and SD cards. Run it, pick an image, pick a drive, press
+Burn, and watch it write and verify.
 
 > **flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula)** by
 > Astrid Yu, and is distributed under the same GPL-3.0 licence. All credit for
@@ -20,197 +20,335 @@ flashburn image.iso    # open the wizard with the image already chosen
 
 The wizard is the primary way to use flashburn. It works with the keyboard and
 the mouse, needs a terminal of at least 60 by 20 characters, and never writes
-anything before you press the Burn button on the last screen. For scripts there
+anything before you confirm in a pop-up that names the drive. For scripts there
 is the prompt-based [`flashburn burn`](#scripting-with-flashburn-burn) command.
 
 ## The wizard
 
-The header shows the five steps and where you are. The footer shows the keys
-that do something right now. Press `?` at any time for a key and mouse
-reference.
+Everything is on one screen. The sidebar on the left has a card for each of
+the three things you decide – **Image**, **Drive** and **Options** – and the
+**Burn** button. Each card shows what is chosen and a mark: `●` for the
+section you are in, `✓` once its choice is made, `○` if not yet. The panel on
+the right shows the section you are in, and the bottom line shows the keys
+that do something right now.
 
-The screens below are what flashburn draws, as plain text; the directory and
-the disks are examples.
+Choosing an image moves you on to Drive, and choosing a drive to Options, but
+you can visit the sections in any order with `Tab` or by clicking a card.
+Burn stays disabled until all three are in order; pressing it anyway tells
+you what is missing and takes you there.
 
-### 1. Source
+The screens below are what flashburn draws, as plain text. The folder and the
+drives are examples, and what plain text cannot show is described underneath.
 
-Browse for the image to burn. Directories come first, and files that look like
-disk images (`.iso`, `.img`, `.raw` and so on, or anything compressed with gz,
-bz2, xz, lz4 or zst) are shown in green. Any file can be picked, though.
+### Image
 
 ```
- flashburn  1 Source › 2 Target › 3 Settings › 4 Confirm › 5 Progress
-────────────────────────────────────────────────────────────────────────────────
-┌ Select the image to burn ────────────────────────────────────────────────────┐
-│Directory: /home/user/Downloads                                               │
-│Name                                                           Size Type      │
-│../                                                                 directory │
-│Documents/                                                          directory │
-│old-images/                                                         directory │
-│debian-13.2.0-amd64-netinst.iso                             65.5 KB image     │
-│notes.txt                                                       5 B           │
-│raspios-lite-arm64.img.xz                                   16.4 KB xz image  │
-│SHA256SUMS                                                    179 B           │
-│                                                                              │
-│6 items. Disk images are shown in green.                                      │
-└──────────────────────────────────────────────────────────────────────────────┘
- ↑↓ move  Enter open/select  Bksp up  / path/filter  . hidden    ? help  q quit
+ flashburn 0.1.0                                                                ? help   q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ● ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ Choose an image          │ │ Image                                                   6 items │
+│ /home/user/Downloads     │ │ ╭─────────────────────────────────────────────────────────────╮ │
+╰──────────────────────────╯ │ │ /home/user/Downloads             / to filter or type a path │ │
+╭ 2  DRIVE ───────────── ○ ╮ │ ╰─────────────────────────────────────────────────────────────╯ │
+│ Not selected             │ │  ../                                                 folder     │
+│ Looking for drives…      │ │  Documents/                                          folder     │
+╰──────────────────────────╯ │  old-images/                                         folder     │
+╭ 3  OPTIONS ─────────── ○ ╮ │ ▌debian-13.2.0-amd64-netinst.iso             65.5 KB ISO image  │
+│ Defaults                 │ │  notes.txt                                       5 B            │
+│ Checksum, compression, … │ │  raspios-lite-arm64.img.xz                   16.4 KB xz image   │
+╰──────────────────────────╯ │  SHA256SUMS                                    179 B hash file  │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │ ─────────────────────────────────────────────────────────────── │
+┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ✓ ISO image, 65.5 KB, not compressed                            │
+╎           Burn           ╎ │ ✓ SHA-256 found in SHA256SUMS, verified before writing          │
+└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ╰─────────────────────────────────────────────────────────────────╯
+ ↑↓ move   Enter open/select   Bksp up   / filter/path   . hidden   Tab section   b burn
 ```
+
+Folders come first and are blue; files that look like disk images (`.iso`,
+`.img`, `.raw` and so on, or anything compressed with gz, bz2, xz, lz4 or zst)
+are green; everything else is dim, but can still be picked. The lines at the
+bottom say what flashburn knows about the highlighted file, including whether
+a checksum for it was found.
 
 Press `/` and start typing to filter the list. If what you type contains a `/`
 (or starts with `~`) it is treated as a path instead: Enter jumps to that
-directory or picks that file.
+folder or picks that file.
 
-### 2. Target
-
-Pick the disk to write to. The list updates by itself when you plug a disk in
-or pull one out. Only removable disks are listed until you tick "Show all
-disks" (`a`), and partitions and virtual devices such as loop and zram devices
-are never offered.
+### Drive
 
 ```
- flashburn  1 Source › 2 Target › 3 Settings › 4 Confirm › 5 Progress
-────────────────────────────────────────────────────────────────────────────────
-┌ Select the disk to write to ─────────────────────────────────────────────────┐
-│Source: /home/user/Downloads/debian-13.2.0-amd64-netinst.iso  (65.5 KB)       │
-│                                                                              │
-│Device           Model                                  Size         Removable│
-│/dev/sdb         SanDisk Ultra Fit                      31.1 GB      yes      │
-│/dev/sdc         Kingston DataTraveler 3.0              62.3 GB      yes      │
-│                                                                              │
-│[ ] Show all disks  Only displaying removable disks.                          │
-└──────────────────────────────────────────────────────────────────────────────┘
- ↑↓ move  Enter select  a all disks  Tab next field  Esc back    ? help  q quit
+ flashburn 0.1.0                                                                ? help   q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd64-net… │ │ Drive                                                  2 drives │
+│ 65.5 KB · ISO · SHA-256  │ │ ╭─────────────────────────────────────────────────────────────╮ │
+╰──────────────────────────╯ │ │ > SanDisk Ultra Fit                                 31.1 GB │ │
+╭ 2  DRIVE ───────────── ● ╮ │ │   /dev/sdb                                        removable │ │
+│ Not selected             │ │ │   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ image uses <1%   │ │
+│ 2 drives available       │ │ ╰─────────────────────────────────────────────────────────────╯ │
+╰──────────────────────────╯ │ ╭─────────────────────────────────────────────────────────────╮ │
+╭ 3  OPTIONS ─────────── ✓ ╮ │ │   Kingston DataTraveler 3.0                         62.3 GB │ │
+│ Defaults                 │ │ │   /dev/sdc                                        removable │ │
+│ SHA-256 from SHA256SUMS  │ │ │   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ image uses <1%   │ │
+╰──────────────────────────╯ │ ╰─────────────────────────────────────────────────────────────╯ │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │ ┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │
+                             │ ╎ 1 internal drive hidden · press a to show                   ╎ │
+                             │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │
+┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ ─────────────────────────────────────────────────────────────── │
+╎           Burn           ╎ │ ! Burning erases everything on the chosen drive.                │
+└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ╰─────────────────────────────────────────────────────────────────╯
+ ↑↓ move   Enter choose   a all drives   Tab section   b burn
 ```
 
-### 3. Settings
+One card per drive, with its model, size and device path, and a bar showing
+how much of it the image will take. The list updates by itself when you plug a
+drive in or pull one out. Only removable drives are listed until you press
+`a`; partitions and virtual devices such as loop and zram devices are never
+offered. If the image is larger than a drive, its card says so and Burn is
+refused.
 
-Everything here has a sensible default, so most of the time you only look at
-the Hash field.
+### Options
 
 ```
- flashburn  1 Source › 2 Target › 3 Settings › 4 Confirm › 5 Progress
-────────────────────────────────────────────────────────────────────────────────
-┌ Settings ────────────────────────────────────────────────────────────────────┐
-│Source: /home/user/Downloads/debian-13.2.0-amd64-netinst.iso  (65.5 KB)       │
-│Target: /dev/sdb  (SanDisk Ultra Fit, 31.1 GB)                                │
-│                                                                              │
-│> Compression ‹ auto (detected: not compressed) ›                             │
-│  Hash        07dcb6d11a03624831513672ffdb84d6b1730f54e90aaace444fe3a8ea9b2163│
-│              SHA-256 hash found in SHA256SUMS                                │
-│  Hash file   SHA256SUMS  (Enter to choose a file)                            │
-│  Become root ‹ ask if needed ›                                               │
-│                                                                              │
-│  [ Back ]  [ Next ]                                                          │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
- ↑↓ field  ←→ change  Esc back                                   ? help  q quit
+ flashburn 0.1.0                                                                ? help   q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd64-net… │ │ Options                   the defaults are fine for most images │
+│ 65.5 KB · ISO · SHA-256  │ │ > Compression          auto   none   gz   bz2   xz   lz4   zst  │
+╰──────────────────────────╯ │   auto goes by the file name: not compressed.                   │
+╭ 2  DRIVE ───────────── ✓ ╮ │                                                                 │
+│ SanDisk Ultra Fit · /de… │ │   Checksum                            SHA-256 07dcb6d1…ea9b2163 │
+│ 31.1 GB · removable      │ │   From SHA256SUMS next to the image. Enter to change or clear.  │
+╰──────────────────────────╯ │                                                                 │
+╭ 3  OPTIONS ─────────── ● ╮ │   Checksum file                                      SHA256SUMS │
+│ Defaults                 │ │   Enter to pick a file that lists the image's checksum.         │
+│ SHA-256 from SHA256SUMS  │ │                                                                 │
+╰──────────────────────────╯ │   Run as root                             ask   always   never  │
+                             │   What to do if you are not allowed to write to the drive.      │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+            Burn             │                                                                 │
+                             ╰─────────────────────────────────────────────────────────────────╯
+ ↑↓ option   ←→ change   Tab section   b burn
 ```
+
+Everything here has a sensible default. The chosen value of each row is shown
+as a solid block.
 
 - **Compression** – `auto` goes by the file name. Change it if the image is
   compressed but not named like it, or the other way round.
-- **Hash** – the image's expected hash; see
-  [Hash verification](#hash-verification).
-- **Hash file** – pick a different file to take the hash from.
+- **Checksum** – the image's expected hash; see
+  [Hash verification](#hash-verification). Enter lets you type one, or skip.
+- **Checksum file** – pick a different file to take the hash from.
 - **Hash is of** – shown for compressed images only: whether the hash is of
   the compressed file (the usual case) or of its decompressed contents.
-- **Become root** – what to do when the disk is not writable by you: ask
+- **Run as root** – what to do when the drive is not writable by you: ask
   first, always use sudo/doas/su, or never.
 
-If there is a hash, the image is checked against it when you press Next, with
-a progress bar. A mismatch shows both values and does not let you continue
-until you correct or clear the hash.
+### Burn
 
-### 4. Confirm
-
-A summary of what is about to happen. The focus starts on **Back**, so pressing
-Enter out of habit takes you back, not forward. To burn, move to **Burn** and
-press Enter, or click Burn twice.
+Press `b`, or Enter on the Burn button, or click it. If there is a checksum,
+the image is checked against it first, with a progress bar you can cancel.
+Then flashburn asks:
 
 ```
- flashburn  1 Source › 2 Target › 3 Settings › 4 Confirm › 5 Progress
-────────────────────────────────────────────────────────────────────────────────
-┌ Confirm ─────────────────────────────────────────────────────────────────────┐
-│Image                                                                         │
-│  File         /home/user/Downloads/debian-13.2.0-amd64-netinst.iso           │
-│  Size         65.5 KB                                                        │
-│  Compression  no compression                                                 │
-│  Hash         SHA-256 verified                                               │
-│Target                                                                        │
-│  Device       /dev/sdb                                                       │
-│  Model        SanDisk Ultra Fit                                              │
-│  Size         31.1 GB                                                        │
-│                                                                              │
-│⚠ ALL DATA ON THE TARGET WILL BE ERASED!                                      │
-│                                                                              │
-│  [ Back ]  [ Burn ]                                                          │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
- ←→ choose  Enter go back  Esc back                              ? help  q quit
+ flashburn 0.1.0                                                                ? help   q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd64-net… │ │ Options                   the defaults are fine for most images │
+│ 65.5 KB · ISO · SHA-256  │ │ > Compression          auto   none   gz   bz2   xz   lz4   zst  │
+╰──────────────────────────╯ │   auto goes by the file name: not compressed.                   │
+╭ 2  DRIVE ──────╭ Erase this drive? ─────────────────────────────────────────╮                │
+│ SanDisk Ultra F│                                                            │dcb6d1…ea9b2163 │
+│ 31.1 GB · remov│ SanDisk Ultra Fit                                          │ange or clear.  │
+╰────────────────│ /dev/sdb · 31.1 GB                                         │                │
+╭ 3  OPTIONS ────│                                                            │     SHA256SUMS │
+│ Defaults       │ All data on it will be replaced by                         │ecksum.         │
+│ SHA-256 from SH│ debian-13.2.0-amd64-netinst.iso                            │                │
+╰────────────────│ This cannot be undone.                                     │always   never  │
+                 │ ✓ Image verified (SHA-256).                                │the drive.      │
+                 │                                                            │                │
+                 │                                                            │                │
+                 │ [ Cancel  Esc ]  [ Erase and burn  y ]                     │                │
+                 ╰────────────────────────────────────────────────────────────╯                │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+                             │                                                                 │
+            Burn             │                                                                 │
+                             ╰─────────────────────────────────────────────────────────────────╯
+ Esc cancel   y erase and burn   ←→ choose   Enter cancel
 ```
 
-If an uncompressed image is larger than the disk, Burn is disabled.
+**Cancel** has the focus, so pressing Enter out of habit cancels. To go ahead,
+press `y`, or move to **Erase and burn** and press Enter, or click it twice –
+the first click only focuses it.
 
-### 5. Progress
+### Progress
 
-flashburn writes the image and then reads the disk back to verify it, showing
-a progress bar, a speed graph and the average speeds. If the disk needed root,
-the password prompt appears on the normal terminal screen before this step.
-When it says "Done!", press `q` to quit. Quitting while a write is in progress
-asks for confirmation first.
+```
+ flashburn 0.1.0                                                                         q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd64-net… │ │ Writing                                 do not remove the drive │
+│ 65.5 KB · ISO · SHA-256  │ │                                                                 │
+╰──────────────────────────╯ │ ✓ Check image   ● Write   ○ Verify   ○ Done                     │
+╭ 2  DRIVE ───────────── ✓ ╮ │                                                                 │
+│ SanDisk Ultra Fit · /de… │ │ ████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░  62% │
+│ 31.1 GB · removable      │ │                                                                 │
+╰──────────────────────────╯ │ Written                 Avg. speed   Time left    Elapsed       │
+╭ 3  OPTIONS ─────────── ✓ ╮ │ 1.8 GB / 2.9 GB         42.9 MB/s    0:26         0:42          │
+│ Defaults                 │ │                                                                 │
+│ SHA-256 from SHA256SUMS  │ │ Speed over time   ━ write                                       │
+╰──────────────────────────╯ │ 42.9 MB/s│ ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉  │
+                             │          │ ⡇                                                    │
+                             │          │⢰⠁                                                    │
+                             │          │⢸                                                     │
+                             │          │⢸                                                     │
+                             │          │⢸                                                     │
+                             │          │⡸                                                     │
+                             │          │⡇                                                     │
+                             │ 0        │⡇                                                     │
+                             │          └───────────────────────────────────────────────────── │
+        Burning… 62%         │       0:00                                                 0:42 │
+                             ╰─────────────────────────────────────────────────────────────────╯
+ q stop
+```
+
+flashburn writes the image and then reads the drive back to verify it. If the
+drive needed root, the password prompt appears on the normal terminal screen
+before this. When it says Done, press `q` to quit. Pressing `q` while a write
+is running asks first, because stopping leaves the drive half written. A
+failure is shown in red with the reason and the path of the log file.
+
+### Narrow terminals
+
+Below 80 by 22 the sidebar shrinks to one line per card above the panel:
+
+```
+ flashburn 0.1.0                                ? help   q quit
+────────────────────────────────────────────────────────────────
+ ● 1  IMAGE  Choose an image · /home/user/Downloads
+ ○ 2  DRIVE  Not selected · Looking for drives…
+ ○ 3  OPTIONS  Defaults · Checksum, compression, root
+                            [ Burn ]
+╭──────────────────────────────────────────────────────────────╮
+│ Image                                                6 items │
+│ ╭──────────────────────────────────────────────────────────╮ │
+│ │ /home/user/Downloads          / to filter or type a path │ │
+│ ╰──────────────────────────────────────────────────────────╯ │
+│  ../                                              folder     │
+│  Documents/                                       folder     │
+│  old-images/                                      folder     │
+│ ▌debian-13.2.0-amd64-netinst.iso          65.5 KB ISO image  │
+│ ──────────────────────────────────────────────────────────── │
+│ ✓ ISO image, 65.5 KB, not compressed                         │
+│ ✓ SHA-256 found in SHA256SUMS, verified before writing       │
+╰──────────────────────────────────────────────────────────────╯
+ ↑↓ move   Enter open/select   Bksp up   / filter/path
+```
+
+Below 60 by 20 flashburn only says that the terminal is too small, and picks
+up where it was when you enlarge it.
 
 ### Keys and mouse
 
 | Key | What it does |
 | --- | --- |
-| `↑` `↓` or `k` `j` | Move in a list or between fields |
-| `Enter` | Open a directory, select, or press the focused button |
-| `Esc`, `Backspace` | Go back a step (in the file browser: up a directory) |
-| `Tab`, `Shift+Tab` | Next / previous field |
-| `←` `→`, `Space` | Change a choice, tick a checkbox |
+| `Tab`, `Shift+Tab` | Next / previous section, then the Burn button |
+| `1` `2` `3` | Jump to Image, Drive, Options |
+| `↑` `↓` or `k` `j` | Move in a list or between options |
+| `Enter` | Open a folder, choose, or press the focused button |
+| `←` `→`, `Space` | Change an option |
+| `Esc`, `Backspace` | Go back a section (in the file browser: up a folder) |
 | `/` | File browser: filter the list, or type a path |
 | `.` | File browser: show or hide hidden files |
-| `a` | Disk list: show all disks |
+| `a` | Drive list: show internal drives too |
+| `Del` | Checksum rows: clear the checksum |
+| `b` | Burn (asks for confirmation) |
+| `y` | In the confirmation: erase and burn |
 | `?`, `F1` | Help (`F1` also works while typing) |
 | `q`, `Ctrl+C` | Quit (`Ctrl+C` also works while typing) |
 
 | Mouse | What it does |
 | --- | --- |
-| Click | Select a row, focus a field, change a choice, press a button |
-| Second click on a row | Open the directory, or choose the file or disk |
-| Click on Burn | The first click only focuses it; the second one burns |
-| Click a step in the header | Go back to a step you have completed |
+| Click a card | Go to that section |
+| Click a row or a drive | Select it; click it again to open or choose it |
+| Click a value | Choose that value of an option |
+| Click Burn | Same as `b` |
+| Click Erase and burn | The first click only focuses it; the second one burns |
 | Wheel | Scroll a list |
 
 ```
- flashburn  1 Source › 2 Target › 3 Settings › 4 Confirm › 5 Progress
-────────────────┌ Help ────────────────────────────────────────┐────────────────
-┌ Confirm ──────│Keyboard                                      │───────────────┐
-│Image          │ ↑ ↓  k j        move                         │               │
-│  File         │ Enter           open, select, press          │64-netinst.iso │
-│  Size         │ Esc  Backspace  back / up a directory        │               │
-│  Compression  │ Tab  Shift+Tab  next / previous field        │               │
-│  Hash         │ ← →  Space      change a choice              │               │
-│Target         │ /               filter files or type a path  │               │
-│  Device       │ .               show hidden files            │               │
-│  Model        │ a               show all disks               │               │
-│  Size         │ ?  F1           help (F1 while typing)       │               │
-│               │ q  Ctrl+C       quit (Ctrl+C while typing)   │               │
-│⚠ ALL DATA ON T│Mouse                                         │               │
-│               │ Click           select, focus, press         │               │
-│  [ Back ]  [ B│ Second click    open the selected row        │               │
-│               │ Burn button     click twice to burn          │               │
-│               │ Step in header  go back to that step         │               │
-│               │ Wheel           scroll a list                │               │
-│               └ any key closes ──────────────────────────────┘               │
-└──────────────────────────────────────────────────────────────────────────────┘
+ flashburn 0.1.0                                                                ? help   q quit
+────────────────────────────────────────────────────────────────────────────────────────────────
+╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
+│ debian-13.2.0-amd6╭ Help ────────────────────────────────────────────────╮ne for most images │
+│ 65.5 KB · ISO · SH│ Keyboard                                             │   xz   lz4   zst  │
+╰───────────────────│ Tab  Shift+Tab  next / previous section              │                   │
+╭ 2  DRIVE ─────────│ 1  2  3         Image, Drive, Options                │                   │
+│ SanDisk Ultra Fit │ ↑ ↓  k j        move                                 │ 07dcb6d1…ea9b2163 │
+│ 31.1 GB · removabl│ Enter           open, select, press                  │ change or clear.  │
+╰───────────────────│ ← →  Space      change an option                     │                   │
+╭ 3  OPTIONS ───────│ Esc  Backspace  back / up a directory                │        SHA256SUMS │
+│ Defaults          │ /   .           filter or type a path / hidden files │ checksum.         │
+│ SHA-256 from SHA25│ a               show internal drives too             │                   │
+╰───────────────────│ b               burn (asks first)                    │   always   never  │
+                    │ ?  F1           help (F1 while typing)               │to the drive.      │
+                    │ q  Ctrl+C       quit (Ctrl+C while typing)           │                   │
+                    │ Mouse                                                │                   │
+                    │ Click           select, focus, press                 │                   │
+                    │ Second click    open or choose the selected row      │                   │
+                    │ Erase and burn  click twice to burn                  │                   │
+                    │ Wheel           scroll a list                        │                   │
+                    ╰──────────────────────────────────────────────────────╯                   │
+                             │                                                                 │
+            Burn             │                                                                 │
+                             ╰─────────────────────────────────────────────────────────────────╯
  any key closes help
 ```
 
+### Colours
+
+flashburn uses your terminal's own colours: the default foreground and
+background, the named ANSI colours your theme defines, and bold, dim and
+reversed text. It never sets a background colour and never uses fixed RGB or
+256-colour values, so it follows light and dark themes alike.
+
+| Meaning | Colour |
+| --- | --- |
+| Where you are, the focused control, the Burn button | yellow |
+| Done, verified, files of the kind you are looking for | green |
+| Erasing, errors | red |
+| Folders, usage bars | blue |
+| Secondary text, inactive borders | dim |
+| Selected row, chosen value, solid buttons | reversed video |
+
+Set the `NO_COLOR` environment variable to turn colours off altogether; bold,
+dim and reversed text then carry the meaning, and the selection is marked with
+`>` as well.
+
 ## Hash verification
 
-When you reach Settings, flashburn looks for a hash file in the same directory
-as the image:
+When you choose an image, flashburn looks for a hash file in the same folder:
 
 1. a file with one of the usual names – `md5sum.txt`, `md5sums.txt`, `MD5SUM`,
    `MD5SUMS`, and the same four spellings for `sha1`, `sha224`, `sha256`,
@@ -219,13 +357,17 @@ as the image:
    extension, such as `image.iso.sha256`.
 
 The first of these that contains a line of the form `HASH  IMAGE-FILE-NAME` for
-your image wins, and its hash is used automatically. The Settings screen shows
+your image wins, and its hash is used automatically. The Options section shows
 which file it came from and which algorithm it is.
 
-If no such file is found, the Hash field is focused and you have to decide:
-type or paste the hash, or press Enter on the empty field to skip verification.
-You can type a plain hex or base64 hash (the algorithm is worked out from its
-length) or prefix it with the algorithm, as in `sha256-…`.
+If no such file is found, Burn stays disabled until you decide. On the Checksum
+row, press Enter and type or paste the hash, or press Enter again on the empty
+field to skip verification. You can type a plain hex or base64 hash (the
+algorithm is worked out from its length) or prefix it with the algorithm, as in
+`sha256-…`.
+
+The image is checked against the hash when you press Burn, before you are asked
+to confirm. A mismatch shows both values and nothing is written.
 
 For a compressed image the hash is assumed to be that of the compressed file,
 which is what download pages publish. Change "Hash is of" if yours is of the
@@ -290,7 +432,8 @@ Use `flashburn burn` for prompts and scripting.
 
 ## Features
 
-- **A full-screen wizard** with keyboard and mouse support
+- **A single-screen wizard** with keyboard and mouse support, in your
+  terminal's own colours
 - **Listing attached disks** as they come and go, with their size and model
 - **Decompressing** your input file for a variety of formats, including gz,
   bz2, xz, lz4 and zst
