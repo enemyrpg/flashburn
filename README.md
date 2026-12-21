@@ -15,12 +15,15 @@ _flashburn_ is a user-friendly, lightweight TUI for imaging disks.
 $ flashburn
 A lightweight, user-friendly disk imaging tool
 
-Usage: flashburn
+Usage: flashburn [IMAGE]
        flashburn burn [OPTIONS] <IMAGE>
        flashburn help [COMMAND]...
 
+Arguments:
+  [IMAGE]  Image to preselect in the interactive wizard
+
 Options:
-  -h, --help     Print help
+  -h, --help     Print help (see more with '--help')
   -V, --version  Print version
 
 flashburn burn:
@@ -44,6 +47,19 @@ Print this message or the help of the given subcommand(s)
 ```
 
 <!-- END GENERATED HELP OUTPUT -->
+
+## Usage
+
+Run `flashburn` with no arguments to open the full-screen wizard, or
+`flashburn IMAGE` to open it with the image already chosen. The wizard lets
+you browse for an image and pick a target disk with the keyboard or the mouse.
+
+> The wizard is under construction: it currently covers choosing the image and
+> the disk, and cannot start a write yet. Use `flashburn burn` to write an
+> image.
+
+`flashburn burn IMAGE` is the prompt-based, scriptable interface. All of its
+options are listed above.
 
 ## Features
 
