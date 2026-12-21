@@ -1,22 +1,22 @@
-//! The Settings step: a form whose fields map onto the options of the `burn`
-//! subcommand.
+//! The Options section: a short form whose rows map onto the options of the
+//! `burn` subcommand.
 
 use std::path::{Path, PathBuf};
 
+use clap::ValueEnum as _;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
     text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::{Paragraph, Wrap},
 };
 
 use super::{
-    chrome::{button, ellipsize_end, ellipsize_start, render_summary_line, text_width},
+    chrome::{Hints, ellipsize_end, ellipsize_start, text_width},
     source::{BrowseFor, SourceScreen},
     state::{Outcome, SourceImage},
-    target::target_size_label,
+    theme,
 };
 use crate::{
     codec::compression::{AVAILABLE_FORMATS, CompressionFormat},
@@ -24,20 +24,9 @@ use crate::{
         cli::{HashOf, UseSudo},
         hashing::{HashCheck, HashFromFile, hasher_compression, parse_unambiguous_hash},
     },
-    util::device::WriteTarget,
 };
 
-/// Width of the column holding the field labels.
-const LABEL_WIDTH: u16 = 12;
-
-/// Shown in the empty hash field.
-const EMPTY_HASH_HINT: &str = "leave empty to skip verification";
-
-/// Shown when Next is pressed before the user has decided about the hash.
-const HASH_CHOICE_NEEDED: &str =
-    "Type the image's hash, or press Enter on the empty Hash field to skip verification.";
-
-/// The fields of the form, in focus order.
+/// The rows of the form, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     /// How the image is compressed.
@@ -51,16 +40,12 @@ pub enum Field {
     HashOf,
     /// Whether to become root when the target is not writable.
     Root,
-    /// Return to the Target step.
-    Back,
-    /// Continue to the Confirm step.
-    Next,
 }
 
 /// What the form currently says about hash verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HashPlan {
-    /// The hash field is empty and the user has not yet said that this is
+    /// There is no hash and the user has not yet said that this is
     /// intentional.
     Undecided,
     /// The user chose not to verify the image.
@@ -71,10 +56,10 @@ pub enum HashPlan {
     Invalid(String),
 }
 
-/// State of the Settings step.
+/// State of the Options section.
 #[derive(Debug)]
 pub struct SettingsScreen {
-    /// The image these settings were set up for.
+    /// The image these options were set up for.
     image: Option<PathBuf>,
     /// Compression guessed from the image's file name.
     detected: Option<CompressionFormat>,
@@ -84,17 +69,21 @@ pub struct SettingsScreen {
     hash_text: String,
     /// Hash taken from a file, either discovered next to the image or picked.
     hash_file: Option<HashFromFile>,
-    /// Whether the user confirmed that the empty hash field means "skip".
+    /// Whether the user confirmed that having no hash means "skip".
     skip_acknowledged: bool,
     hash_of: HashOf,
     root: UseSudo,
     focus: Field,
+    /// The hash being typed, while the Checksum row is being edited.
+    editing: Option<String>,
     /// Problem to show under the form.
     message: Option<String>,
     /// File browser for picking a hash file, while it is open.
     picker: Option<SourceScreen>,
-    /// Where each field was last drawn, for mouse hit-testing.
+    /// Where each row and each choice of a segmented control was last drawn,
+    /// for mouse hit-testing.
     field_areas: Vec<(Rect, Field)>,
+    choice_areas: Vec<(Rect, Field, usize)>,
 }
 
 impl Default for SettingsScreen {
@@ -110,11 +99,45 @@ impl Default for SettingsScreen {
             // downloaded, i.e. still compressed.
             hash_of: HashOf::Compressed,
             root: UseSudo::Ask,
-            focus: Field::Hash,
+            focus: Field::Compression,
+            editing: None,
             message: None,
             picker: None,
             field_areas: Vec::new(),
+            choice_areas: Vec::new(),
         }
+    }
+}
+
+/// Every choice offered for compression: auto first, then each format.
+fn compression_choices() -> Vec<Option<CompressionFormat>> {
+    std::iter::once(None)
+        .chain(AVAILABLE_FORMATS.iter().copied().map(Some))
+        .collect()
+}
+
+/// Short name of a compression choice, as used by `burn --compression`.
+fn compression_label(choice: Option<CompressionFormat>) -> String {
+    match choice {
+        None => "auto".into(),
+        Some(CompressionFormat::Identity) => "none".into(),
+        Some(cf) => cf
+            .to_possible_value()
+            .map(|v| v.get_name().to_owned())
+            .unwrap_or_else(|| cf.to_string()),
+    }
+}
+
+const HASH_OF_CHOICES: [HashOf; 2] = [HashOf::Compressed, HashOf::Raw];
+const ROOT_CHOICES: [UseSudo; 3] = [UseSudo::Ask, UseSudo::Always, UseSudo::Never];
+
+/// A hash shortened for display: its first and last eight characters.
+pub fn short_hash(hash: &[u8]) -> String {
+    let hex = base16::encode_lower(hash);
+    if hex.len() <= 20 {
+        hex
+    } else {
+        format!("{}…{}", &hex[..8], &hex[hex.len() - 8..])
     }
 }
 
@@ -123,9 +146,9 @@ impl SettingsScreen {
     ///
     /// The first time a given image is seen this resets the form and looks
     /// next to the image for a hash file that lists it. If one is found its
-    /// hash is used; otherwise the Hash field gets the focus so the user has
-    /// to decide between typing a hash and skipping verification. Calling it
-    /// again for the same image keeps what the user entered.
+    /// hash is used; otherwise the Checksum row gets the focus, because the
+    /// user has to decide between typing a hash and skipping verification.
+    /// Calling it again for the same image keeps what the user entered.
     pub fn open_for(&mut self, source: &SourceImage) {
         if self.image.as_deref() == Some(source.path.as_path()) {
             return;
@@ -156,7 +179,7 @@ impl SettingsScreen {
         self.root
     }
 
-    /// The field that has the keyboard focus.
+    /// The row that has the keyboard focus.
     #[cfg(test)]
     pub fn focus(&self) -> Field {
         self.focus
@@ -172,13 +195,60 @@ impl SettingsScreen {
     pub fn is_typing(&self) -> bool {
         match &self.picker {
             Some(picker) => picker.is_typing(),
-            None => self.focus == Field::Hash,
+            None => self.editing.is_some(),
         }
     }
 
-    /// Put the focus on the Hash field, e.g. after a failed verification.
+    /// Whether the user is in the middle of something inside this section
+    /// (typing a hash or browsing for a hash file) that Tab should not
+    /// interrupt.
+    pub fn is_busy(&self) -> bool {
+        self.picker.is_some() || self.editing.is_some()
+    }
+
+    /// Put the focus on the Checksum row, e.g. after a failed verification.
     pub fn focus_hash(&mut self) {
+        self.picker = None;
+        self.editing = None;
         self.focus = Field::Hash;
+    }
+
+    /// Title of the panel: the form's, or the file browser's while it is
+    /// open.
+    pub fn title(&self) -> &'static str {
+        match &self.picker {
+            Some(picker) => picker.title(),
+            None => "Options",
+        }
+    }
+
+    /// Note shown next to the title.
+    pub fn note(&self) -> String {
+        match &self.picker {
+            Some(picker) => picker.note(),
+            None if self.is_customised() => "changed from the defaults".into(),
+            None => "the defaults are fine for most images".into(),
+        }
+    }
+
+    /// Whether any choice differs from its default.
+    pub fn is_customised(&self) -> bool {
+        self.compression.is_some()
+            || self.root != UseSudo::Ask
+            || self.hash_of != HashOf::Compressed
+    }
+
+    /// One line saying what will happen about verification, for the sidebar.
+    pub fn hash_summary(&self) -> String {
+        match (self.hash_plan(), &self.hash_file) {
+            (HashPlan::Check(check), Some(file)) => {
+                format!("{} from {}", check.alg, file.file_name)
+            }
+            (HashPlan::Check(check), None) => format!("{} typed in", check.alg),
+            (HashPlan::Skip, _) => "No verification".into(),
+            (HashPlan::Undecided, _) => "Checksum: enter or skip".into(),
+            (HashPlan::Invalid(_), _) => "Checksum not usable".into(),
+        }
     }
 
     /// What the form says about hash verification.
@@ -217,75 +287,91 @@ impl SettingsScreen {
         }
     }
 
-    /// The fields currently on the form, in focus order.
+    /// The rows currently on the form, in order.
     fn fields(&self) -> Vec<Field> {
         let mut fields = vec![Field::Compression, Field::Hash, Field::HashFile];
         if !self.effective_compression().is_identity() {
             fields.push(Field::HashOf);
         }
-        fields.extend([Field::Root, Field::Back, Field::Next]);
+        fields.push(Field::Root);
         fields
     }
 
     fn move_focus(&mut self, delta: isize) {
         let fields = self.fields();
         let current = fields.iter().position(|f| *f == self.focus).unwrap_or(0) as isize;
-        let next = (current + delta).rem_euclid(fields.len() as isize);
+        let next = (current + delta).clamp(0, fields.len() as isize - 1);
         self.focus = fields[next as usize];
     }
 
-    /// Every choice offered for compression: auto first, then each format.
-    fn compression_choices() -> Vec<Option<CompressionFormat>> {
-        std::iter::once(None)
-            .chain(AVAILABLE_FORMATS.iter().copied().map(Some))
-            .collect()
-    }
-
-    /// Step the focused multiple-choice field forwards or backwards.
-    fn cycle(&mut self, field: Field, delta: isize) {
-        fn step<T: Copy + PartialEq>(choices: &[T], current: T, delta: isize) -> T {
-            let i = choices.iter().position(|c| *c == current).unwrap_or(0) as isize;
-            choices[(i + delta).rem_euclid(choices.len() as isize) as usize]
-        }
-
+    /// How many choices the segmented control of `field` has, and which one
+    /// is chosen.
+    fn choice_state(&self, field: Field) -> Option<(usize, usize)> {
+        let position = |len: usize, index: Option<usize>| Some((len, index.unwrap_or(0)));
         match field {
             Field::Compression => {
-                self.compression = step(&Self::compression_choices(), self.compression, delta);
-                // The field for "hash is of" may just have disappeared.
+                let choices = compression_choices();
+                position(
+                    choices.len(),
+                    choices.iter().position(|c| *c == self.compression),
+                )
+            }
+            Field::HashOf => position(
+                HASH_OF_CHOICES.len(),
+                HASH_OF_CHOICES.iter().position(|c| *c == self.hash_of),
+            ),
+            Field::Root => position(
+                ROOT_CHOICES.len(),
+                ROOT_CHOICES.iter().position(|c| *c == self.root),
+            ),
+            Field::Hash | Field::HashFile => None,
+        }
+    }
+
+    /// Choose the `index`th value of the segmented control of `field`.
+    fn set_choice(&mut self, field: Field, index: usize) {
+        match field {
+            Field::Compression => {
+                if let Some(choice) = compression_choices().get(index) {
+                    self.compression = *choice;
+                }
+                // The row for "hash is of" may just have disappeared.
                 if !self.fields().contains(&self.focus) {
                     self.focus = Field::Compression;
                 }
             }
             Field::HashOf => {
-                self.hash_of = step(&[HashOf::Compressed, HashOf::Raw], self.hash_of, delta)
+                if let Some(choice) = HASH_OF_CHOICES.get(index) {
+                    self.hash_of = *choice;
+                }
             }
             Field::Root => {
-                self.root = step(
-                    &[UseSudo::Ask, UseSudo::Always, UseSudo::Never],
-                    self.root,
-                    delta,
-                )
+                if let Some(choice) = ROOT_CHOICES.get(index) {
+                    self.root = *choice;
+                }
             }
-            _ => (),
+            Field::Hash | Field::HashFile => (),
+        }
+        self.message = None;
+    }
+
+    /// Step the segmented control of `field` forwards or backwards, wrapping
+    /// around.
+    fn cycle(&mut self, field: Field, delta: isize) {
+        if let Some((len, current)) = self.choice_state(field) {
+            let next = (current as isize + delta).rem_euclid(len as isize) as usize;
+            self.set_choice(field, next);
         }
     }
 
     /// React to Enter (or a click) on `field`.
-    fn activate(&mut self, field: Field) -> Outcome {
+    fn activate(&mut self, field: Field) {
         match field {
-            Field::Compression | Field::HashOf | Field::Root => self.move_focus(1),
-            Field::Hash => match self.hash_plan() {
-                HashPlan::Invalid(_) => (),
-                HashPlan::Undecided => {
-                    self.skip_acknowledged = true;
-                    self.message = None;
-                    self.move_focus(1);
-                }
-                HashPlan::Skip | HashPlan::Check(_) => {
-                    self.message = None;
-                    self.move_focus(1);
-                }
-            },
+            Field::Compression | Field::HashOf | Field::Root => self.cycle(field, 1),
+            Field::Hash => {
+                self.editing = Some(String::new());
+                self.message = None;
+            }
             Field::HashFile => {
                 let dir = self
                     .image
@@ -294,29 +380,7 @@ impl SettingsScreen {
                     .map(Path::to_owned)
                     .unwrap_or_else(|| PathBuf::from("/"));
                 self.picker = Some(SourceScreen::browsing_for(BrowseFor::HashFile, dir));
-            }
-            Field::Back => return Outcome::Back,
-            Field::Next => return self.try_next(),
-        }
-        Outcome::Consumed
-    }
-
-    /// Leave the form if it is complete; otherwise point at what is missing.
-    fn try_next(&mut self) -> Outcome {
-        match self.hash_plan() {
-            HashPlan::Undecided => {
-                self.focus = Field::Hash;
-                self.message = Some(HASH_CHOICE_NEEDED.into());
-                Outcome::Consumed
-            }
-            HashPlan::Invalid(_) => {
-                self.focus = Field::Hash;
-                self.message = Some("Fix or clear the hash before continuing.".into());
-                Outcome::Consumed
-            }
-            HashPlan::Skip | HashPlan::Check(_) => {
                 self.message = None;
-                Outcome::Next
             }
         }
     }
@@ -336,7 +400,10 @@ impl SettingsScreen {
             None => {
                 self.message = Some(format!(
                     "{} has no hash for {}.",
-                    hash_file.display(),
+                    hash_file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                     image
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -346,11 +413,32 @@ impl SettingsScreen {
         }
     }
 
-    /// Forget the hash file and whatever was typed.
+    /// Forget the hash file and whatever was typed. The user then has to
+    /// decide again.
     fn clear_hash(&mut self) {
         self.hash_file = None;
         self.hash_text.clear();
         self.skip_acknowledged = false;
+        self.message = None;
+    }
+
+    /// Finish editing the Checksum row. An empty field means "skip
+    /// verification"; anything else has to be a valid hash.
+    fn commit_edit(&mut self) {
+        let Some(draft) = self.editing.clone() else {
+            return;
+        };
+        let draft = draft.trim();
+        if draft.is_empty() {
+            self.clear_hash();
+            self.skip_acknowledged = true;
+            self.editing = None;
+        } else if parse_unambiguous_hash(draft).is_ok() {
+            self.clear_hash();
+            self.hash_text = draft.to_owned();
+            self.editing = None;
+        }
+        // An invalid hash stays in the field; the row says what is wrong.
     }
 
     /// React to a key press.
@@ -362,70 +450,44 @@ impl SettingsScreen {
                     self.use_hash_file(&file.path);
                 }
                 Outcome::Ignored if key.code == KeyCode::Esc => self.picker = None,
-                // `q` must not quit the wizard from inside the browser.
+                // Nothing else leaves the browser: `q` must not quit from
+                // inside it and Tab must not leave the section.
+                _ => (),
+            }
+            return Outcome::Consumed;
+        }
+
+        if let Some(draft) = &mut self.editing {
+            match key.code {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    draft.push(c)
+                }
+                KeyCode::Backspace => {
+                    draft.pop();
+                }
+                KeyCode::Delete => draft.clear(),
+                KeyCode::Esc => self.editing = None,
+                KeyCode::Enter => self.commit_edit(),
                 _ => (),
             }
             return Outcome::Consumed;
         }
 
         match key.code {
-            KeyCode::Tab | KeyCode::Down => self.move_focus(1),
-            KeyCode::BackTab | KeyCode::Up => self.move_focus(-1),
-            KeyCode::Enter => return self.activate(self.focus),
-            _ if self.focus == Field::Hash => return self.handle_key_hash(key),
-            KeyCode::Char('j') => self.move_focus(1),
-            KeyCode::Char('k') => self.move_focus(-1),
-            KeyCode::Right | KeyCode::Char('l') => self.cycle_or_move(1),
-            KeyCode::Left | KeyCode::Char('h') => self.cycle_or_move(-1),
-            KeyCode::Char(' ') => match self.focus {
-                Field::Compression | Field::HashOf | Field::Root => self.cycle(self.focus, 1),
-                other => return self.activate(other),
-            },
-            KeyCode::Backspace | KeyCode::Delete if self.focus == Field::HashFile => {
+            KeyCode::Down | KeyCode::Char('j') => self.move_focus(1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_focus(-1),
+            KeyCode::Enter => self.activate(self.focus),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => self.cycle(self.focus, 1),
+            KeyCode::Left | KeyCode::Char('h') => self.cycle(self.focus, -1),
+            // Only Delete clears: Backspace means "back" everywhere else.
+            KeyCode::Delete if matches!(self.focus, Field::Hash | Field::HashFile) => {
                 self.clear_hash()
             }
             _ => return Outcome::Ignored,
-        }
-        Outcome::Consumed
-    }
-
-    /// Left/Right change a multiple-choice field and move between the two
-    /// buttons.
-    fn cycle_or_move(&mut self, delta: isize) {
-        match self.focus {
-            Field::Compression | Field::HashOf | Field::Root => self.cycle(self.focus, delta),
-            Field::Back | Field::Next => {
-                self.focus = if delta > 0 { Field::Next } else { Field::Back }
-            }
-            _ => (),
-        }
-    }
-
-    /// Keys while the Hash text field has the focus. Every printable key is
-    /// text here, so nothing falls through to global bindings such as `q`.
-    fn handle_key_hash(&mut self, key: KeyEvent) -> Outcome {
-        match key.code {
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                // Typing replaces a hash that came from a file.
-                self.hash_file = None;
-                self.hash_text.push(c);
-                self.skip_acknowledged = false;
-                self.message = None;
-            }
-            KeyCode::Backspace => {
-                if self.hash_file.take().is_none() {
-                    self.hash_text.pop();
-                }
-                self.skip_acknowledged = false;
-            }
-            KeyCode::Delete => self.clear_hash(),
-            // Esc leaves the step, as on every other field.
-            KeyCode::Esc => return Outcome::Ignored,
-            _ => (),
         }
         Outcome::Consumed
     }
@@ -443,306 +505,332 @@ impl SettingsScreen {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return Outcome::Ignored;
         }
+        let position = (mouse.column, mouse.row).into();
+
+        // A click anywhere else ends an edit without applying it.
+        self.editing = None;
+
+        if let Some((_, field, index)) = self
+            .choice_areas
+            .iter()
+            .find(|(area, ..)| area.contains(position))
+            .copied()
+        {
+            self.focus = field;
+            self.set_choice(field, index);
+            return Outcome::Consumed;
+        }
         let Some((_, field)) = self
             .field_areas
             .iter()
-            .find(|(area, _)| area.contains((mouse.column, mouse.row).into()))
+            .find(|(area, _)| area.contains(position))
             .copied()
         else {
             return Outcome::Ignored;
         };
-
         self.focus = field;
-        match field {
-            Field::Compression | Field::HashOf | Field::Root => self.cycle(field, 1),
-            Field::Hash => (),
-            Field::HashFile | Field::Back | Field::Next => return self.activate(field),
+        if matches!(field, Field::Hash | Field::HashFile) {
+            self.activate(field);
         }
         Outcome::Consumed
     }
 
-    /// Key bindings that currently do something, for the footer.
-    pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
+    /// Key bindings that currently do something, for the bottom bar.
+    pub fn key_hints(&self) -> Hints {
         if let Some(picker) = &self.picker {
             return picker.key_hints();
         }
-        let mut hints = vec![("↑↓", "field")];
+        if self.editing.is_some() {
+            return vec![("Enter", "accept (empty = skip)"), ("Esc", "cancel")];
+        }
+        let mut hints = vec![("↑↓", "option")];
         match self.focus {
             Field::Compression | Field::HashOf | Field::Root => hints.push(("←→", "change")),
-            Field::Hash => hints.push(("Enter", "accept")),
+            Field::Hash => hints.extend([("Enter", "type or skip"), ("Del", "clear")]),
             Field::HashFile => hints.extend([("Enter", "browse"), ("Del", "clear")]),
-            Field::Back | Field::Next => hints.push(("Enter", "press")),
         }
-        hints.push(("Esc", "back"));
         hints
     }
 
-    /// Draw the form into `area`.
-    pub fn render(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        source: Option<&SourceImage>,
-        target: Option<&WriteTarget>,
-    ) {
+    /// Draw the section into the content area of its panel.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         if let Some(picker) = &mut self.picker {
-            picker.render(frame, area);
+            picker.render(frame, area, focused);
             return;
         }
 
-        let block = Block::bordered().title(" Settings ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        self.field_areas.clear();
+        self.choice_areas.clear();
 
         let fields = self.fields();
-        // One row per field, plus a note under Hash and a gap above the
-        // buttons (which share a row).
-        let mut constraints = vec![
-            Constraint::Length(1), // source
-            Constraint::Length(1), // target
-            Constraint::Length(1), // gap
-        ];
-        for field in &fields {
-            match field {
-                Field::Hash => constraints.extend([Constraint::Length(1), Constraint::Length(1)]),
-                Field::Back => constraints.extend([Constraint::Length(1), Constraint::Length(1)]),
-                Field::Next => (),
-                _ => constraints.push(Constraint::Length(1)),
-            }
-        }
-        constraints.extend([Constraint::Length(1), Constraint::Min(0)]);
-        let rows = Layout::vertical(constraints).split(inner);
-        let mut rows = rows.iter().copied();
-        let mut next_row = || rows.next().unwrap_or_default();
+        // Each row is a line with the label and the control and a line of
+        // explanation, with a blank line between rows if there is room.
+        let message_height = u16::from(self.message.is_some());
+        let needed_spaced = fields.len() as u16 * 3;
+        let gap = u16::from(area.height >= needed_spaced + message_height);
 
-        render_summary_line(
-            frame,
-            next_row(),
-            "Source: ",
-            source.map(|s| (s.path.to_string_lossy().into_owned(), s.describe())),
-        );
-        render_summary_line(
-            frame,
-            next_row(),
-            "Target: ",
-            target.map(|t| {
-                (
-                    t.devnode.to_string_lossy().into_owned(),
-                    format!("{}, {}", t.model, target_size_label(t)),
-                )
-            }),
-        );
-        next_row();
-
-        self.field_areas.clear();
+        let mut y = area.y;
         for field in fields {
-            match field {
-                Field::Compression => {
-                    let value = match self.compression {
-                        None => match self.detected {
-                            Some(cf) if !cf.is_identity() => format!("auto (detected: {cf})"),
-                            _ => "auto (detected: not compressed)".into(),
-                        },
-                        Some(CompressionFormat::Identity) => "none".into(),
-                        Some(cf) => cf.to_string(),
-                    };
-                    self.render_choice(frame, next_row(), field, "Compression", &value);
-                }
-                Field::Hash => {
-                    let row = next_row();
-                    self.render_hash_field(frame, row);
-                    self.render_hash_note(frame, next_row());
-                }
-                Field::HashFile => {
-                    let row = next_row();
-                    let value = match &self.hash_file {
-                        Some(file) => ellipsize_end(&file.file_name, 30),
-                        None => "none".into(),
-                    };
-                    self.render_row(
-                        frame,
-                        row,
-                        field,
-                        "Hash file",
-                        vec![
-                            Span::styled(value, self.value_style(field)),
-                            Span::styled(
-                                "  (Enter to choose a file)",
-                                Style::new().fg(Color::DarkGray),
-                            ),
-                        ],
-                    );
-                }
-                Field::HashOf => {
-                    let value = match self.hash_of {
-                        HashOf::Compressed => "the compressed file",
-                        HashOf::Raw => "the decompressed contents",
-                    };
-                    self.render_choice(frame, next_row(), field, "Hash is of", value);
-                }
-                Field::Root => {
-                    let value = match self.root {
-                        UseSudo::Ask => "ask if needed",
-                        UseSudo::Always => "always",
-                        UseSudo::Never => "never",
-                    };
-                    self.render_choice(frame, next_row(), field, "Become root", value);
-                }
-                Field::Back => {
-                    next_row();
-                    self.render_buttons(frame, next_row());
-                }
-                Field::Next => (),
+            let row = Rect {
+                y,
+                height: 2,
+                ..area
             }
+            .intersection(area);
+            if row.height == 0 {
+                break;
+            }
+            self.render_row(frame, area, row, gap, field, focused);
+            self.field_areas.push((row, field));
+            y = y.saturating_add(2 + gap);
         }
 
         if let Some(message) = &self.message {
+            let bottom = Rect {
+                y: area.bottom().saturating_sub(1),
+                height: 1,
+                ..area
+            }
+            .intersection(area);
             frame.render_widget(
-                Paragraph::new(message.as_str()).style(Style::new().fg(Color::Red)),
-                next_row(),
+                Paragraph::new(Line::styled(
+                    format!(
+                        "! {}",
+                        ellipsize_end(message, (area.width as usize).saturating_sub(2))
+                    ),
+                    theme::danger(),
+                )),
+                bottom,
             );
         }
     }
 
-    fn value_style(&self, field: Field) -> Style {
-        if self.focus == field {
-            Style::new().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::new().add_modifier(Modifier::BOLD)
-        }
-    }
-
-    /// Draw one labelled form row and remember where it is.
+    /// Draw one row of the form: label and control, then an explanation.
     fn render_row(
         &mut self,
         frame: &mut Frame,
+        bounds: Rect,
         row: Rect,
+        gap: u16,
         field: Field,
-        label: &str,
-        value: Vec<Span<'_>>,
+        focused: bool,
     ) {
+        let is_focused = focused && self.focus == field;
+        let label = match field {
+            Field::Compression => "Compression",
+            Field::Hash => "Checksum",
+            Field::HashFile => "Checksum file",
+            Field::HashOf => "Hash is of",
+            Field::Root => "Run as root",
+        };
         let marker = if self.focus == field { "> " } else { "  " };
-        let mut spans = vec![
-            Span::raw(marker),
-            Span::raw(format!("{label:<width$}", width = LABEL_WIDTH as usize)),
-        ];
-        spans.extend(value);
-        frame.render_widget(Paragraph::new(Line::from(spans)), row);
-        self.field_areas.push((row, field));
-    }
-
-    /// Draw a multiple-choice row.
-    fn render_choice(
-        &mut self,
-        frame: &mut Frame,
-        row: Rect,
-        field: Field,
-        label: &str,
-        value: &str,
-    ) {
-        let style = self.value_style(field);
-        self.render_row(
-            frame,
-            row,
-            field,
-            label,
-            vec![
-                Span::styled("‹ ", Style::new().fg(Color::DarkGray)),
-                Span::styled(value.to_owned(), style),
-                Span::styled(" ›", Style::new().fg(Color::DarkGray)),
-            ],
-        );
-    }
-
-    /// Draw the Hash text field, with a cursor when it has the focus.
-    fn render_hash_field(&mut self, frame: &mut Frame, row: Rect) {
-        let focused = self.focus == Field::Hash;
-        let text = match &self.hash_file {
-            Some(file) => base16::encode_lower(&file.expected_hash),
-            None => self.hash_text.clone(),
-        };
-        let value_x = row.x + 2 + LABEL_WIDTH;
-        let room = row.right().saturating_sub(value_x) as usize;
-
-        let value = if text.is_empty() {
-            let hint = if self.skip_acknowledged {
-                "(none: verification skipped)"
-            } else {
-                EMPTY_HASH_HINT
-            };
-            Span::styled(hint, Style::new().fg(Color::DarkGray))
+        let label_style = if is_focused {
+            theme::accent()
         } else {
-            Span::styled(
-                ellipsize_start(&text, room),
-                Style::new().add_modifier(Modifier::BOLD),
-            )
+            theme::bold()
         };
-        if focused {
-            let shown = if text.is_empty() {
-                0
-            } else {
-                text_width(&text).min(room)
-            };
-            let cursor_x = value_x + shown as u16;
-            if cursor_x < row.right() {
-                frame.set_cursor_position((cursor_x, row.y));
-            }
-        }
-        self.render_row(frame, row, Field::Hash, "Hash", vec![value]);
-    }
-
-    /// Draw the line under the Hash field that says where the hash came from
-    /// or what is wrong with it.
-    fn render_hash_note(&self, frame: &mut Frame, row: Rect) {
-        let dim = Style::new().fg(Color::DarkGray);
-        let (text, style) = match (self.hash_plan(), &self.hash_file) {
-            (HashPlan::Check(check), Some(file)) => (
-                format!("{} hash found in {}", check.alg, file.file_name),
-                Style::new().fg(Color::Green),
-            ),
-            (HashPlan::Check(check), None) => (format!("{} hash", check.alg), dim),
-            (HashPlan::Invalid(message), _) => (message, Style::new().fg(Color::Red)),
-            (HashPlan::Skip, _) => (
-                "The image will not be verified before writing.".into(),
-                Style::new().fg(Color::Yellow),
-            ),
-            (HashPlan::Undecided, _) => (
-                "No hash file found next to the image. Press Enter here to skip.".into(),
-                dim,
-            ),
-        };
-        // Line the note up with the field values, unless it is too long to
-        // fit there.
-        let full_indent = 2 + LABEL_WIDTH as usize;
-        let spare = (row.width as usize).saturating_sub(text_width(&text));
-        let indent = " ".repeat(full_indent.min(spare));
+        let label_width = (marker.len() + text_width(label) + 2) as u16;
+        let top = Rect { height: 1, ..row };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::raw(indent),
-                Span::styled(text, style),
+                Span::styled(marker, theme::accent()),
+                Span::styled(label, label_style),
             ])),
-            row,
+            top,
+        );
+
+        // The control sits at the right edge of the first line.
+        let control_area = Rect {
+            x: top.x + label_width.min(top.width),
+            width: top.width.saturating_sub(label_width),
+            ..top
+        };
+        let note = match field {
+            Field::Compression => {
+                let labels: Vec<String> = compression_choices()
+                    .into_iter()
+                    .map(compression_label)
+                    .collect();
+                self.render_segments(frame, control_area, field, &labels);
+                match (self.compression, self.detected) {
+                    (None, Some(cf)) if !cf.is_identity() => {
+                        format!("auto goes by the file name: {cf}.")
+                    }
+                    (None, _) => "auto goes by the file name: not compressed.".into(),
+                    (Some(CompressionFormat::Identity), _) => {
+                        "The image is written as it is, without decompressing.".into()
+                    }
+                    (Some(cf), _) => format!("The image is decompressed as {cf} while writing."),
+                }
+            }
+            Field::HashOf => {
+                self.render_segments(
+                    frame,
+                    control_area,
+                    field,
+                    &["compressed file".into(), "decompressed contents".into()],
+                );
+                "What the checksum was calculated from. Download pages list the compressed file's."
+                    .into()
+            }
+            Field::Root => {
+                self.render_segments(
+                    frame,
+                    control_area,
+                    field,
+                    &["ask".into(), "always".into(), "never".into()],
+                );
+                "What to do if you are not allowed to write to the drive.".into()
+            }
+            Field::Hash => self.render_hash(frame, control_area, is_focused),
+            Field::HashFile => {
+                let (text, style) = match &self.hash_file {
+                    Some(file) => (file.file_name.clone(), theme::plain()),
+                    None => ("none".to_owned(), theme::dim()),
+                };
+                render_right(frame, control_area, &text, style);
+                "Enter to pick a file that lists the image's checksum.".into()
+            }
+        };
+
+        // The explanation goes under the control. A long one may run on into
+        // the blank line that separates the rows, if there is one.
+        let note_area = Rect {
+            x: row.x.saturating_add(2),
+            y: row.y + 1,
+            width: row.width.saturating_sub(2),
+            height: 1 + gap,
+        }
+        .intersection(bounds);
+        let style = if matches!(field, Field::Hash)
+            && (matches!(self.hash_plan(), HashPlan::Invalid(_)) || self.edit_error().is_some())
+        {
+            theme::danger()
+        } else {
+            theme::dim()
+        };
+        let note = if gap == 0 {
+            ellipsize_end(&note, note_area.width as usize)
+        } else {
+            note
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(note, style)).wrap(Wrap { trim: true }),
+            note_area,
         );
     }
 
-    /// Draw the Back and Next buttons side by side.
-    fn render_buttons(&mut self, frame: &mut Frame, row: Rect) {
-        let back = button("Back", self.focus == Field::Back);
-        let next = button("Next", self.focus == Field::Next);
-        let back_area = Rect {
-            x: row.x + 2,
-            width: (back.width() as u16).min(row.width.saturating_sub(2)),
-            ..row
-        };
-        let next_area = Rect {
-            x: back_area.right() + 2,
-            width: next.width() as u16,
-            ..row
+    /// Why the hash being typed is not usable yet, if it is not.
+    fn edit_error(&self) -> Option<String> {
+        let draft = self.editing.as_deref()?.trim();
+        if draft.is_empty() {
+            return None;
         }
-        .intersection(row);
-        frame.render_widget(Paragraph::new(Line::from(back)), back_area);
-        frame.render_widget(Paragraph::new(Line::from(next)), next_area);
-        self.field_areas.push((back_area, Field::Back));
-        self.field_areas.push((next_area, Field::Next));
+        parse_unambiguous_hash(draft).err()
     }
+
+    /// Draw the Checksum control and return the explanation to put under it.
+    fn render_hash(&mut self, frame: &mut Frame, area: Rect, is_focused: bool) -> String {
+        if let Some(draft) = &self.editing {
+            // A text field as wide as the control area, with the cursor.
+            let room = (area.width as usize).saturating_sub(1);
+            let shown = ellipsize_start(draft, room);
+            let x = area.right().saturating_sub((text_width(&shown) + 1) as u16);
+            let field = Rect {
+                x: x.max(area.x),
+                width: area.right().saturating_sub(x.max(area.x)),
+                ..area
+            };
+            frame.render_widget(
+                Paragraph::new(Line::styled(shown.clone(), theme::bold())),
+                field,
+            );
+            let cursor_x = field.x + text_width(&shown) as u16;
+            if is_focused && cursor_x < area.right() {
+                frame.set_cursor_position((cursor_x, area.y));
+            }
+            return match self.edit_error() {
+                Some(error) => error,
+                None if draft.trim().is_empty() => {
+                    "Type or paste it. Leave empty and press Enter to skip.".into()
+                }
+                None => "Looks good. Enter to use it.".into(),
+            };
+        }
+
+        match (self.hash_plan(), &self.hash_file) {
+            (HashPlan::Check(check), file) => {
+                render_right(
+                    frame,
+                    area,
+                    &format!("{} {}", check.alg, short_hash(&check.expected_hash)),
+                    theme::success(),
+                );
+                match file {
+                    Some(file) => format!(
+                        "From {} next to the image. Enter to change or clear.",
+                        file.file_name
+                    ),
+                    None => "Typed in. Enter to change or clear.".into(),
+                }
+            }
+            (HashPlan::Skip, _) => {
+                render_right(frame, area, "skipped", theme::accent());
+                "The image will not be verified before writing. Enter to set a checksum.".into()
+            }
+            (HashPlan::Undecided, _) => {
+                render_right(frame, area, "not set", theme::danger());
+                "No checksum file found. Press Enter to type one, or Enter twice to skip.".into()
+            }
+            (HashPlan::Invalid(message), _) => {
+                render_right(frame, area, "not usable", theme::danger());
+                message
+            }
+        }
+    }
+
+    /// Draw a segmented control at the right edge of `area` and remember
+    /// where each choice is.
+    fn render_segments(&mut self, frame: &mut Frame, area: Rect, field: Field, labels: &[String]) {
+        let Some((_, chosen)) = self.choice_state(field) else {
+            return;
+        };
+        let total: usize = labels.iter().map(|l| text_width(l) + 2).sum::<usize>()
+            + labels.len().saturating_sub(1);
+        let mut x = area.right().saturating_sub(total as u16).max(area.x);
+        let mut spans = Vec::new();
+        let start_x = x;
+        for (index, label) in labels.iter().enumerate() {
+            let text = format!(" {label} ");
+            let width = text_width(&text) as u16;
+            let segment = Rect { x, width, ..area }.intersection(area);
+            if segment.width > 0 {
+                self.choice_areas.push((segment, field, index));
+            }
+            let style = if index == chosen {
+                theme::accent_block()
+            } else {
+                theme::dim()
+            };
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(" "));
+            x = x.saturating_add(width + 1);
+        }
+        spans.pop();
+        let control = Rect {
+            x: start_x,
+            width: area.right().saturating_sub(start_x),
+            ..area
+        };
+        frame.render_widget(Paragraph::new(Line::from(spans)), control);
+    }
+}
+
+/// Draw `text` at the right edge of `area`, shortened to fit.
+fn render_right(frame: &mut Frame, area: Rect, text: &str, style: ratatui::style::Style) {
+    let text = ellipsize_end(text, area.width as usize);
+    frame.render_widget(
+        Paragraph::new(Line::styled(text, style).right_aligned()),
+        area,
+    );
 }

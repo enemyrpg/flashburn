@@ -1,7 +1,10 @@
-//! Wizard state shared by every screen, plus the reducer that turns terminal
-//! events into state changes.
+//! The wizard's state, the reducer that turns terminal events into state
+//! changes, and the function that draws the whole screen.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use bytesize::ByteSize;
 use crossterm::event::{
@@ -9,22 +12,29 @@ use crossterm::event::{
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style},
+    layout::{Position, Rect},
     text::{Line, Span},
-    widgets::{Block, Gauge, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 
 use super::{
-    chrome::{self, format_size},
-    confirm::{ConfirmScreen, Summary},
+    chrome::{
+        self, Hints, TopKeys, bar_spans, format_size, render_popup, split_rows,
+        split_rows_from_bottom,
+    },
+    confirm::{ConfirmInfo, ConfirmModal, ConfirmOutcome},
+    progress::{self, ProgressInfo, ProgressOutcome, ProgressScreen},
     settings::{HashPlan, SettingsScreen},
-    source::SourceScreen,
-    target::{TargetScreen, target_size_label},
+    sidebar::{self, BurnButton, Card, Mark, SidebarAreas},
+    source::{SourceScreen, image_kind_short},
+    target::{TargetScreen, target_kind_label, target_size_label},
+    theme,
 };
 use crate::{
     codec::{compression::CompressionFormat, hash::HashAlg},
-    facade::{WriteVerifyWorkflow, workflow::hash::HashWorkflow},
+    facade::{
+        WVState, WriteVerifyWorkflow, workflow::WorkflowState as _, workflow::hash::HashWorkflow,
+    },
     tui::{
         cli::UseSudo,
         hashing::{HashCheck, HashVerdict},
@@ -32,50 +42,37 @@ use crate::{
     util::device::WriteTarget,
 };
 
-/// Smallest terminal the wizard will try to lay itself out in.
+/// Smallest terminal the wizard will lay itself out in.
 ///
-/// Every screen fits in this without dropping anything; 80 by 24 is roomy.
+/// Everything fits in this, in the compact layout; from 80 by 22 the sidebar
+/// is shown in full.
 pub const MIN_SIZE: (u16, u16) = (60, 20);
 
-/// Height of the step header, including its rule.
-pub const HEADER_HEIGHT: u16 = 2;
+/// From this size up the sidebar is a column of cards rather than a few
+/// lines above the panel.
+const FULL_LAYOUT_SIZE: (u16, u16) = (80, 22);
 
-/// `(key, action)` pairs for the footer.
-pub type Hints = Vec<(&'static str, &'static str)>;
-
-/// The steps of the wizard, in the order the user walks through them.
+/// The three things the user decides, each with a card in the sidebar and a
+/// panel of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    /// Pick the image file to burn.
-    Source,
-    /// Pick the disk to burn it to.
-    Target,
-    /// Adjust compression, hashing and other options.
-    Settings,
-    /// Review everything before the destructive step.
-    Confirm,
-    /// Watch the write and verification.
-    Progress,
+pub enum Section {
+    /// Which image to burn.
+    Image,
+    /// Which drive to burn it to.
+    Drive,
+    /// Compression, checksum and root options.
+    Options,
 }
 
-impl Screen {
-    /// Every step, in display order.
-    pub const ALL: [Screen; 5] = [
-        Screen::Source,
-        Screen::Target,
-        Screen::Settings,
-        Screen::Confirm,
-        Screen::Progress,
-    ];
+impl Section {
+    /// Every section, in order.
+    pub const ALL: [Section; 3] = [Section::Image, Section::Drive, Section::Options];
 
-    /// Short name shown in the header.
-    pub fn title(self) -> &'static str {
+    fn card_title(self) -> &'static str {
         match self {
-            Screen::Source => "Source",
-            Screen::Target => "Target",
-            Screen::Settings => "Settings",
-            Screen::Confirm => "Confirm",
-            Screen::Progress => "Progress",
+            Section::Image => "1  IMAGE",
+            Section::Drive => "2  DRIVE",
+            Section::Options => "3  OPTIONS",
         }
     }
 }
@@ -112,33 +109,25 @@ impl SourceImage {
         })
     }
 
-    /// Human-readable size and compression, e.g. `1.2 GB, gzip compressed`.
-    pub fn describe(&self) -> String {
-        match self.compression {
-            Some(cf) if !cf.is_identity() => {
-                format!("{}, {cf} compressed", format_size(self.size.as_u64()))
-            }
-            _ => format_size(self.size.as_u64()),
-        }
+    /// The image's file name, for display.
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.to_string_lossy().into_owned())
     }
 }
 
-/// What a screen did with an input event.
+/// What a section did with an input event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The screen handled the event; nothing else should react to it.
+    /// The section handled the event; nothing else should react to it.
     Consumed,
-    /// The screen has no use for the event; global bindings may apply.
+    /// The section has no use for the event; global bindings may apply.
     Ignored,
-    /// The user asked to go to the previous step.
-    Back,
-    /// The user is done with the current step.
-    Next,
-    /// The user pressed the Burn button.
-    Burn,
     /// The user picked a source image.
     SourceChosen(SourceImage),
-    /// The user picked a target disk.
+    /// The user picked a target drive.
     TargetChosen(WriteTarget),
 }
 
@@ -165,8 +154,8 @@ pub enum HashUpdate {
     Finished(Result<Vec<u8>, String>),
 }
 
-/// Where the check of the image against its expected hash stands. Shown in
-/// place of the Settings form while it is set.
+/// Where the check of the image against its expected hash stands. Shown as a
+/// pop-up while it is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verification {
     /// The image is being hashed.
@@ -191,8 +180,8 @@ pub enum Verification {
     Failed(String),
 }
 
-/// How the image stands with respect to hash verification once the Settings
-/// step is passed.
+/// How the image stands with respect to hash verification once Burn has been
+/// asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HashStatus {
     /// The user chose not to verify.
@@ -201,39 +190,47 @@ pub enum HashStatus {
     Verified(HashAlg),
 }
 
-/// Everything needed to start writing, produced when Burn is pressed.
+/// Everything needed to start writing, produced when the user confirms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BurnPlan {
     /// What to write where.
     pub workflow: WriteVerifyWorkflow,
     /// Whether to become root if the target is not writable.
     pub root: UseSudo,
+    /// Whether the image was checked against a hash first.
+    pub hash_verified: bool,
 }
 
 /// Complete state of the wizard.
 #[derive(Debug)]
 pub struct WizardState {
-    /// The step currently on screen.
-    pub screen: Screen,
-    /// State of the Source step (the file browser).
+    /// The section shown in the main panel.
+    section: Section,
+    /// Whether the Burn button, rather than the section, has the focus.
+    burn_focused: bool,
+    /// State of the Image section (the file browser).
     pub source: SourceScreen,
-    /// State of the Target step (the disk list).
+    /// State of the Drive section (the drive list).
     pub target: TargetScreen,
-    /// State of the Settings step (the options form).
+    /// State of the Options section.
     pub settings: SettingsScreen,
-    /// State of the Confirm step.
-    pub confirm: ConfirmScreen,
-    /// The image picked on the Source step, once there is one.
+    /// State of the progress screen, once a write has started.
+    pub progress: ProgressScreen,
+    /// The image picked in the Image section, once there is one.
     pub chosen_source: Option<SourceImage>,
-    /// The disk picked on the Target step, once there is one.
+    /// The drive picked in the Drive section, once there is one.
     pub chosen_target: Option<WriteTarget>,
     /// The hash check in progress or its failure, if any.
     pub verification: Option<Verification>,
-    /// Outcome of hash verification for what the Confirm step shows.
+    /// Outcome of hash verification, once Burn has been asked for.
     pub hash_status: Option<HashStatus>,
     /// The last check that the image passed, so an unchanged check is not
     /// run twice.
     passed_check: Option<(PathBuf, HashCheck)>,
+    /// The confirmation pop-up, while it is open.
+    confirm: Option<ConfirmModal>,
+    /// A message for the bottom bar, shown until the next key press.
+    notice: Option<String>,
     commands: Vec<Command>,
     burn: Option<BurnPlan>,
     quit: bool,
@@ -241,34 +238,40 @@ pub struct WizardState {
     help_open: bool,
     /// Whether the last draw found the terminal too small to show anything.
     too_small: bool,
-    /// Where each header step was last drawn, for mouse hit-testing.
-    step_areas: Vec<(Rect, Screen)>,
+    /// Where the sidebar and the main panel were last drawn, for mouse
+    /// hit-testing.
+    sidebar_areas: SidebarAreas,
+    panel_area: Rect,
 }
 
 impl WizardState {
-    /// Start on the Source step with the file browser in `start_dir`.
+    /// Start in the Image section with the file browser in `start_dir`.
     pub fn new(start_dir: PathBuf) -> Self {
         Self {
-            screen: Screen::Source,
+            section: Section::Image,
+            burn_focused: false,
             source: SourceScreen::new(start_dir),
             target: TargetScreen::default(),
             settings: SettingsScreen::default(),
-            confirm: ConfirmScreen::default(),
+            progress: ProgressScreen::default(),
             chosen_source: None,
             chosen_target: None,
             verification: None,
             hash_status: None,
             passed_check: None,
+            confirm: None,
+            notice: None,
             commands: Vec::new(),
             burn: None,
             quit: false,
             help_open: false,
             too_small: false,
-            step_areas: Vec::new(),
+            sidebar_areas: SidebarAreas::default(),
+            panel_area: Rect::default(),
         }
     }
 
-    /// Start on the Target step with `image` already picked as the source.
+    /// Start in the Drive section with `image` already picked.
     ///
     /// The file browser is pointed at the image's directory, so going back
     /// shows the image in context.
@@ -282,9 +285,44 @@ impl WizardState {
 
         let mut state = Self::new(dir);
         state.source.select_by_name(image.path.file_name());
-        state.chosen_source = Some(image);
-        state.screen = Screen::Target;
+        state.choose_source(image);
         Ok(state)
+    }
+
+    /// The section shown in the main panel.
+    #[cfg(test)]
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
+    /// Whether the Burn button has the keyboard focus.
+    #[cfg(test)]
+    pub fn burn_is_focused(&self) -> bool {
+        self.burn_focused
+    }
+
+    /// Whether the confirmation pop-up is open.
+    #[cfg(test)]
+    pub fn confirm_is_open(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// The confirmation pop-up, if it is open.
+    #[cfg(test)]
+    pub fn confirm(&self) -> Option<&ConfirmModal> {
+        self.confirm.as_ref()
+    }
+
+    /// The message in the bottom bar, if there is one.
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Whether the help overlay is showing.
+    #[cfg(test)]
+    pub fn help_is_open(&self) -> bool {
+        self.help_open
     }
 
     /// Whether the user asked to leave the wizard.
@@ -297,29 +335,130 @@ impl WizardState {
         std::mem::take(&mut self.commands)
     }
 
-    /// Take the request to start writing, if Burn was pressed.
+    /// Take the request to start writing, if the user confirmed.
     pub fn take_burn(&mut self) -> Option<BurnPlan> {
         self.burn.take()
     }
 
-    /// Return to the Confirm step and show why writing could not be started.
+    /// Show why writing could not be started.
     pub fn report_start_failure(&mut self, message: String) {
-        self.screen = Screen::Confirm;
-        self.confirm.set_error(message);
+        self.confirm = None;
+        self.notice = Some(format!("Could not start writing: {message}"));
     }
 
-    /// Whether `screen` can be shown given what has been picked so far.
-    pub fn can_visit(&self, screen: Screen) -> bool {
-        match screen {
-            Screen::Source => true,
-            Screen::Target => self.chosen_source.is_some(),
-            Screen::Settings => self.chosen_source.is_some() && self.chosen_target.is_some(),
-            // Confirm is only reached through the Settings form, which
-            // validates the hash first. Progress is not part of the wizard
-            // loop at all.
-            Screen::Confirm => self.screen == Screen::Confirm,
-            Screen::Progress => false,
+    /// Replace the list of disks on the system. If the chosen drive is no
+    /// longer there, it is un-chosen and anything that depended on it is
+    /// closed.
+    pub fn set_disks(&mut self, disks: Vec<WriteTarget>) {
+        let chosen_gone = self.chosen_target.as_ref().is_some_and(|chosen| {
+            // Targets pinned for development are not disks and never vanish.
+            chosen.target_type != crate::util::device::Type::File
+                && !disks.iter().any(|d| d.devnode == chosen.devnode)
+        });
+        self.target.set_disks(disks);
+        if chosen_gone {
+            self.chosen_target = None;
+            self.confirm = None;
+            if self.verification.take().is_some() {
+                self.commands.push(Command::CancelHash);
+            }
+            self.notice = Some("The chosen drive was removed.".into());
+            self.focus_section(Section::Drive);
         }
+    }
+
+    /// Whether key presses currently go into a text field.
+    fn is_typing(&self) -> bool {
+        if self.burn_focused || self.confirm.is_some() || self.verification.is_some() {
+            return false;
+        }
+        match self.section {
+            Section::Image => self.source.is_typing(),
+            Section::Drive => false,
+            Section::Options => self.settings.is_typing(),
+        }
+    }
+
+    /// Whether the current section is in the middle of something that Tab
+    /// and the section keys should not interrupt.
+    fn section_is_busy(&self) -> bool {
+        !self.burn_focused
+            && match self.section {
+                Section::Image => self.source.is_typing(),
+                Section::Drive => false,
+                Section::Options => self.settings.is_busy(),
+            }
+    }
+
+    fn focus_section(&mut self, section: Section) {
+        self.section = section;
+        self.burn_focused = false;
+    }
+
+    /// Move the focus to the next or previous stop: the three sections, then
+    /// the Burn button.
+    fn cycle_focus(&mut self, delta: isize) {
+        let stop = if self.burn_focused {
+            3
+        } else {
+            Section::ALL
+                .iter()
+                .position(|s| *s == self.section)
+                .unwrap_or(0) as isize
+        };
+        match (stop + delta).rem_euclid(4) {
+            3 => self.burn_focused = true,
+            n => self.focus_section(Section::ALL[n as usize]),
+        }
+    }
+
+    /// The size of the image once written, if that is known in advance.
+    fn image_bytes(&self) -> Option<u64> {
+        let source = self.chosen_source.as_ref()?;
+        // The decompressed size of a compressed image is not known up front.
+        self.settings
+            .effective_compression()
+            .is_identity()
+            .then(|| source.size.as_u64())
+    }
+
+    /// What still stands in the way of burning, and the section to fix it
+    /// in.
+    pub fn burn_blocker(&self) -> Option<(Section, String)> {
+        let Some(source) = &self.chosen_source else {
+            return Some((Section::Image, "Choose an image first.".into()));
+        };
+        let Some(target) = &self.chosen_target else {
+            return Some((Section::Drive, "Choose a drive first.".into()));
+        };
+        match self.settings.hash_plan() {
+            HashPlan::Undecided => {
+                return Some((
+                    Section::Options,
+                    "Enter the image's checksum in Options, or choose to skip it.".into(),
+                ));
+            }
+            HashPlan::Invalid(_) => {
+                return Some((
+                    Section::Options,
+                    "The checksum in Options is not usable. Fix or clear it.".into(),
+                ));
+            }
+            HashPlan::Skip | HashPlan::Check(_) => (),
+        }
+        if let (Some(image), Some(total)) = (self.image_bytes(), target.size.bytes())
+            && image > total
+        {
+            return Some((
+                Section::Drive,
+                format!(
+                    "The image ({}) is larger than the drive ({}). Choose a larger drive.",
+                    format_size(source.size.as_u64()),
+                    target_size_label(target)
+                ),
+            ));
+        }
+        None
     }
 
     /// Feed one terminal event into the wizard.
@@ -355,7 +494,7 @@ impl WizardState {
                     if let Some(source) = &self.chosen_source {
                         self.passed_check = Some((source.path.clone(), check));
                     }
-                    self.enter(Screen::Confirm);
+                    self.confirm = Some(ConfirmModal::default());
                 }
                 HashVerdict::Mismatch { expected, actual } => {
                     self.verification = Some(Verification::Mismatch {
@@ -375,7 +514,7 @@ impl WizardState {
         }
 
         // Nothing but quitting works while the screen cannot be shown: the
-        // user must not act on a form they cannot see.
+        // user must not act on something they cannot see.
         if self.too_small {
             if key.code == KeyCode::Char('q') {
                 self.quit = true;
@@ -394,24 +533,65 @@ impl WizardState {
             return;
         }
 
+        self.notice = None;
+
         if self.verification.is_some() {
             self.handle_key_verification(key);
             return;
         }
 
-        let outcome = match self.screen {
-            Screen::Source => self.source.handle_key(key),
-            Screen::Target => self.target.handle_key(key),
-            Screen::Settings => self.settings.handle_key(key),
-            Screen::Confirm => self.confirm.handle_key(key, self.blocker().is_some()),
-            Screen::Progress => Outcome::Ignored,
+        if let Some(confirm) = &mut self.confirm {
+            match confirm.handle_key(key) {
+                ConfirmOutcome::Stay => (),
+                ConfirmOutcome::Cancel => self.confirm = None,
+                ConfirmOutcome::Burn => self.request_burn(),
+            }
+            return;
+        }
+
+        // Tab moves between the sections, unless the section is in the
+        // middle of something.
+        if !self.section_is_busy() {
+            match key.code {
+                KeyCode::Tab => return self.cycle_focus(1),
+                KeyCode::BackTab => return self.cycle_focus(-1),
+                _ => (),
+            }
+        }
+
+        let outcome = if self.burn_focused {
+            match key.code {
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    self.activate_burn();
+                    Outcome::Consumed
+                }
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Up | KeyCode::Char('k') => {
+                    self.focus_section(Section::Options);
+                    Outcome::Consumed
+                }
+                _ => Outcome::Ignored,
+            }
+        } else {
+            match self.section {
+                Section::Image => self.source.handle_key(key),
+                Section::Drive => self.target.handle_key(key),
+                Section::Options => self.settings.handle_key(key),
+            }
         };
 
         if self.apply(outcome) == Outcome::Ignored {
             match key.code {
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Char('?') => self.help_open = true,
-                KeyCode::Esc | KeyCode::Backspace => self.go_back(),
+                KeyCode::Char('b') => self.activate_burn(),
+                KeyCode::Char('1') => self.focus_section(Section::Image),
+                KeyCode::Char('2') => self.focus_section(Section::Drive),
+                KeyCode::Char('3') => self.focus_section(Section::Options),
+                KeyCode::Esc | KeyCode::Backspace => match self.section {
+                    Section::Image => (),
+                    Section::Drive => self.focus_section(Section::Image),
+                    Section::Options => self.focus_section(Section::Drive),
+                },
                 _ => (),
             }
         }
@@ -429,14 +609,18 @@ impl WizardState {
         }
     }
 
-    /// Return from the hash check to the Settings form, cancelling the check
-    /// if it is still running.
+    /// Close the hash check, cancelling it if it is still running. After a
+    /// failure this leads to the Checksum option, where it can be put right.
     fn dismiss_verification(&mut self) {
-        if let Some(Verification::Running { .. }) = self.verification {
+        let failed = !matches!(self.verification, Some(Verification::Running { .. }));
+        if !failed {
             self.commands.push(Command::CancelHash);
         }
         self.verification = None;
-        self.settings.focus_hash();
+        if failed {
+            self.focus_section(Section::Options);
+            self.settings.focus_hash();
+        }
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
@@ -453,76 +637,82 @@ impl WizardState {
         if self.verification.is_some() {
             return;
         }
-
-        let position = Position::new(mouse.column, mouse.row);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && let Some((_, step)) = self.step_areas.iter().find(|(r, _)| r.contains(position))
-        {
-            let step = *step;
-            if self.can_visit(step) {
-                self.enter(step);
+        if let Some(confirm) = &mut self.confirm {
+            match confirm.handle_mouse(mouse) {
+                ConfirmOutcome::Stay => (),
+                ConfirmOutcome::Cancel => self.confirm = None,
+                ConfirmOutcome::Burn => self.request_burn(),
             }
             return;
         }
 
-        let blocked = self.blocker().is_some();
-        let outcome = match self.screen {
-            Screen::Source => self.source.handle_mouse(mouse),
-            Screen::Target => self.target.handle_mouse(mouse),
-            Screen::Settings => self.settings.handle_mouse(mouse),
-            Screen::Confirm => self.confirm.handle_mouse(mouse, blocked),
-            Screen::Progress => Outcome::Ignored,
+        let position = Position::new(mouse.column, mouse.row);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.notice = None;
+            if let Some(index) = self
+                .sidebar_areas
+                .cards
+                .iter()
+                .position(|card| card.contains(position))
+            {
+                self.focus_section(Section::ALL[index]);
+                return;
+            }
+            if self.sidebar_areas.burn.contains(position) {
+                self.burn_focused = true;
+                self.activate_burn();
+                return;
+            }
+        }
+
+        if !self.panel_area.contains(position) {
+            return;
+        }
+        // A click in the panel gives the section the focus back.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.burn_focused = false;
+        }
+        let outcome = match self.section {
+            Section::Image => self.source.handle_mouse(mouse),
+            Section::Drive => self.target.handle_mouse(mouse),
+            Section::Options => self.settings.handle_mouse(mouse),
         };
         self.apply(outcome);
     }
 
-    /// Act on the navigation outcomes; hand everything else back.
+    /// Act on the choices a section reports; hand everything else back.
     fn apply(&mut self, outcome: Outcome) -> Outcome {
         match outcome {
-            Outcome::SourceChosen(image) => {
-                self.chosen_source = Some(image);
-                self.enter(Screen::Target);
-            }
+            Outcome::SourceChosen(image) => self.choose_source(image),
             Outcome::TargetChosen(target) => {
                 self.chosen_target = Some(target);
-                self.enter(Screen::Settings);
+                self.focus_section(Section::Options);
             }
-            Outcome::Back => self.go_back(),
-            Outcome::Next => self.leave_settings(),
-            Outcome::Burn => self.request_burn(),
             other => return other,
         }
         Outcome::Consumed
     }
 
-    /// Show `screen`, preparing it first where needed.
-    fn enter(&mut self, screen: Screen) {
-        match screen {
-            Screen::Settings => {
-                if let Some(source) = &self.chosen_source {
-                    self.settings.open_for(source);
-                }
+    /// Make `image` the source, set the options up for it, and move on to
+    /// the Drive section.
+    fn choose_source(&mut self, image: SourceImage) {
+        self.settings.open_for(&image);
+        self.chosen_source = Some(image);
+        self.hash_status = None;
+        self.focus_section(Section::Drive);
+    }
+
+    /// React to the Burn button: say what is missing, or check the image and
+    /// then ask for confirmation.
+    fn activate_burn(&mut self) {
+        if let Some((section, reason)) = self.burn_blocker() {
+            self.focus_section(section);
+            if section == Section::Options {
+                self.settings.focus_hash();
             }
-            Screen::Confirm => self.confirm.reset(),
-            _ => (),
+            self.notice = Some(reason);
+            return;
         }
-        self.screen = screen;
-    }
-
-    fn go_back(&mut self) {
-        let previous = match self.screen {
-            Screen::Source | Screen::Target => Screen::Source,
-            Screen::Settings => Screen::Target,
-            Screen::Confirm => Screen::Settings,
-            Screen::Progress => Screen::Progress,
-        };
-        self.enter(previous);
-    }
-
-    /// Move on from a completed Settings form: straight to Confirm if there
-    /// is nothing to verify (or it was verified already), otherwise start the
-    /// hash check first.
-    fn leave_settings(&mut self) {
         let Some(source) = &self.chosen_source else {
             return;
         };
@@ -530,12 +720,12 @@ impl WizardState {
             HashPlan::Undecided | HashPlan::Invalid(_) => (),
             HashPlan::Skip => {
                 self.hash_status = Some(HashStatus::Skipped);
-                self.enter(Screen::Confirm);
+                self.confirm = Some(ConfirmModal::default());
             }
             HashPlan::Check(check) => {
                 if self.passed_check.as_ref() == Some(&(source.path.clone(), check.clone())) {
                     self.hash_status = Some(HashStatus::Verified(check.alg));
-                    self.enter(Screen::Confirm);
+                    self.confirm = Some(ConfirmModal::default());
                 } else {
                     self.commands
                         .push(Command::StartHash(check.workflow(&source.path)));
@@ -549,29 +739,11 @@ impl WizardState {
         }
     }
 
-    /// Why writing cannot go ahead, if it cannot.
-    fn blocker(&self) -> Option<String> {
-        let source = self.chosen_source.as_ref()?;
-        let target = self.chosen_target.as_ref()?;
-        let target_bytes = target.size.bytes()?;
-        // The decompressed size of a compressed image is not known up front,
-        // so only uncompressed images can be checked here.
-        if self.settings.effective_compression().is_identity()
-            && source.size.as_u64() > target_bytes
-        {
-            return Some(format!(
-                "The image ({}) is larger than the target ({}). Pick a larger disk.",
-                format_size(source.size.as_u64()),
-                target_size_label(target)
-            ));
-        }
-        None
-    }
-
     /// Turn the wizard's choices into a [`BurnPlan`] for the event loop to
     /// pick up.
     fn request_burn(&mut self) {
-        if self.blocker().is_some() {
+        self.confirm = None;
+        if self.burn_blocker().is_some() {
             return;
         }
         let (Some(source), Some(target)) = (&self.chosen_source, &self.chosen_target) else {
@@ -586,46 +758,142 @@ impl WizardState {
                 self.burn = Some(BurnPlan {
                     workflow,
                     root: self.settings.root(),
+                    hash_verified: matches!(self.hash_status, Some(HashStatus::Verified(_))),
                 })
             }
-            Err(e) => self
-                .confirm
-                .set_error(format!("cannot read {}: {e}", source.path.display())),
+            Err(e) => {
+                self.notice = Some(format!("Cannot read {}: {e}", source.path.display()));
+            }
         }
     }
 
-    /// Everything the Confirm step shows.
-    fn summary(&self) -> Summary {
+    /// What the confirmation pop-up shows.
+    fn confirm_info(&self) -> ConfirmInfo {
         let (Some(source), Some(target)) = (&self.chosen_source, &self.chosen_target) else {
-            return Summary::default();
+            return ConfirmInfo::default();
         };
-        let compression = self.settings.effective_compression();
-        Summary {
-            source: source.path.to_string_lossy().into_owned(),
-            size: if compression.is_identity() {
-                format_size(source.size.as_u64())
-            } else {
-                format!("{} (compressed)", format_size(source.size.as_u64()))
-            },
-            compression: compression.to_string(),
-            hash: match &self.hash_status {
-                Some(HashStatus::Verified(alg)) => format!("{alg} verified"),
-                Some(HashStatus::Skipped) | None => "not verified (skipped)".into(),
-            },
-            hash_verified: matches!(self.hash_status, Some(HashStatus::Verified(_))),
-            target: target.devnode.to_string_lossy().into_owned(),
+        let verified = matches!(self.hash_status, Some(HashStatus::Verified(_)));
+        ConfirmInfo {
             model: target.model.to_string(),
-            target_size: target_size_label(target),
-            blocker: self.blocker(),
+            path: target.devnode.to_string_lossy().into_owned(),
+            size: target_size_label(target),
+            image: source.file_name(),
+            hash: match &self.hash_status {
+                Some(HashStatus::Verified(alg)) => format!("✓ Image verified ({alg})."),
+                _ => "! The image was not verified against a checksum.".into(),
+            },
+            hash_verified: verified,
         }
     }
 
-    /// Draw the whole wizard: header, the current screen and the footer.
-    pub fn render(&mut self, frame: &mut Frame) {
+    /// The three sidebar cards. `active` is the section being worked on, or
+    /// [`None`] once a write has started.
+    fn cards(&self, active: Option<Section>) -> [Card; 3] {
+        let mark = |section: Section, done: bool| {
+            if active == Some(section) && !self.burn_focused {
+                Mark::Active
+            } else if done {
+                Mark::Done
+            } else {
+                Mark::Todo
+            }
+        };
+        let is_active = |section: Section| active == Some(section) && !self.burn_focused;
+
+        let image = match &self.chosen_source {
+            Some(source) => {
+                let mut detail = vec![
+                    format_size(source.size.as_u64()),
+                    image_kind_short(&source.file_name()),
+                ];
+                if let HashPlan::Check(check) = self.settings.hash_plan() {
+                    detail.push(check.alg.to_string());
+                }
+                Card {
+                    title: Section::Image.card_title(),
+                    mark: mark(Section::Image, true),
+                    active: is_active(Section::Image),
+                    main: source.file_name(),
+                    detail: detail.join(" · "),
+                    detail_is_path: false,
+                }
+            }
+            None => Card {
+                title: Section::Image.card_title(),
+                mark: mark(Section::Image, false),
+                active: is_active(Section::Image),
+                main: "Choose an image".into(),
+                detail: self.source.cwd().to_string_lossy().into_owned(),
+                detail_is_path: true,
+            },
+        };
+
+        let drive = match &self.chosen_target {
+            Some(target) => Card {
+                title: Section::Drive.card_title(),
+                mark: mark(Section::Drive, true),
+                active: is_active(Section::Drive),
+                main: format!("{} · {}", target.model, target.devnode.to_string_lossy()),
+                detail: format!(
+                    "{} · {}",
+                    target_size_label(target),
+                    target_kind_label(target)
+                ),
+                detail_is_path: false,
+            },
+            None => Card {
+                title: Section::Drive.card_title(),
+                mark: mark(Section::Drive, false),
+                active: is_active(Section::Drive),
+                main: "Not selected".into(),
+                detail: match (self.target.is_loaded(), self.target.visible_disks().len()) {
+                    (false, _) => "Looking for drives…".into(),
+                    (true, 0) => "Plug in a removable drive".into(),
+                    (true, 1) => "1 drive available".into(),
+                    (true, n) => format!("{n} drives available"),
+                },
+                detail_is_path: false,
+            },
+        };
+
+        let decided = matches!(
+            self.settings.hash_plan(),
+            HashPlan::Skip | HashPlan::Check(_)
+        );
+        let options = Card {
+            title: Section::Options.card_title(),
+            mark: mark(Section::Options, self.chosen_source.is_some() && decided),
+            active: is_active(Section::Options),
+            main: if self.settings.is_customised() {
+                "Customised".into()
+            } else {
+                "Defaults".into()
+            },
+            detail: match &self.chosen_source {
+                Some(_) => self.settings.hash_summary(),
+                None => "Checksum, compression, root".into(),
+            },
+            detail_is_path: false,
+        };
+
+        [image, drive, options]
+    }
+
+    /// Lay out the screen and draw the bars and the sidebar. Returns the
+    /// area for the main panel, or [`None`] if the terminal is too small.
+    fn render_frame(
+        &mut self,
+        frame: &mut Frame,
+        cards: &[Card; 3],
+        burn: &BurnButton,
+        hints: &[(&str, &str)],
+        top_keys: TopKeys,
+    ) -> Option<Rect> {
         let area = frame.area();
         self.too_small = area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1;
         if self.too_small {
-            self.step_areas.clear();
+            self.sidebar_areas = SidebarAreas::default();
+            self.panel_area = Rect::default();
             frame.render_widget(
                 Paragraph::new(vec![
                     Line::from("Terminal too small."),
@@ -638,160 +906,246 @@ impl WizardState {
                 .wrap(Wrap { trim: true }),
                 area,
             );
-            return;
+            return None;
         }
 
-        let [header, body, footer] = Layout::vertical([
-            Constraint::Length(HEADER_HEIGHT),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        let [top, rest] = split_rows(area, 2);
+        let [body, bottom] = split_rows_from_bottom(rest, 1);
+        chrome::render_top_bar(frame, top, top_keys);
+        chrome::render_bottom_bar(frame, bottom, hints, self.notice.as_deref());
 
-        self.step_areas =
-            chrome::render_header(frame, header, self.screen, &|step| self.can_visit(step));
+        let full = area.width >= FULL_LAYOUT_SIZE.0 && area.height >= FULL_LAYOUT_SIZE.1;
+        let panel = if full {
+            let sidebar_width = if area.width >= 100 { 32 } else { 28 };
+            let sidebar_area = Rect {
+                width: sidebar_width,
+                ..body
+            };
+            self.sidebar_areas = sidebar::render_sidebar(frame, sidebar_area, cards, burn, false);
+            Rect {
+                x: body.x + sidebar_width + 1,
+                width: body.width - sidebar_width - 1,
+                ..body
+            }
+        } else {
+            let [sidebar_area, panel] = split_rows(body, sidebar::COMPACT_HEIGHT);
+            self.sidebar_areas = sidebar::render_sidebar(frame, sidebar_area, cards, burn, true);
+            panel
+        };
+        self.panel_area = panel;
+        Some(panel)
+    }
+
+    /// Draw the wizard: bars, sidebar, the active section, and whatever
+    /// pop-up is open.
+    pub fn render(&mut self, frame: &mut Frame) {
+        let cards = self.cards(Some(self.section));
+        let burn = if self.burn_blocker().is_some() {
+            BurnButton::Disabled {
+                focused: self.burn_focused,
+            }
+        } else {
+            BurnButton::Ready {
+                focused: self.burn_focused,
+            }
+        };
+        let hints = self.key_hints();
+        let typing = self.is_typing();
+        let keys = if typing {
+            TopKeys::Typing
+        } else {
+            TopKeys::Normal
+        };
+        let Some(panel) = self.render_frame(frame, &cards, &burn, &hints, keys) else {
+            return;
+        };
+
+        let focused = !self.burn_focused;
+        let (title, note) = match self.section {
+            Section::Image => (self.source.title(), self.source.note()),
+            Section::Drive => (self.target.title(), self.target.note()),
+            Section::Options => (self.settings.title(), self.settings.note()),
+        };
+        let content = chrome::render_panel(frame, panel, title, &note, focused);
+        match self.section {
+            Section::Image => self.source.render(frame, content, focused),
+            Section::Drive => {
+                let image_bytes = self.image_bytes();
+                self.target.render(
+                    frame,
+                    content,
+                    focused,
+                    self.chosen_source.as_ref(),
+                    image_bytes,
+                    self.chosen_target.as_ref(),
+                );
+            }
+            Section::Options => self.settings.render(frame, content, focused),
+        }
 
         if let Some(verification) = &self.verification {
-            render_verification(frame, body, verification);
-        } else {
-            match self.screen {
-                Screen::Source => self.source.render(frame, body),
-                Screen::Target => self.target.render(frame, body, self.chosen_source.as_ref()),
-                Screen::Settings => self.settings.render(
-                    frame,
-                    body,
-                    self.chosen_source.as_ref(),
-                    self.chosen_target.as_ref(),
-                ),
-                Screen::Confirm => {
-                    let summary = self.summary();
-                    self.confirm.render(frame, body, &summary);
-                }
-                Screen::Progress => (),
+            render_verification(frame, verification);
+        }
+        if self.confirm.is_some() {
+            let info = self.confirm_info();
+            if let Some(confirm) = &mut self.confirm {
+                confirm.render(frame, &info);
             }
         }
-
-        let (hints, global) = self.footer_hints();
-        chrome::render_footer(frame, footer, &hints, &global);
-
         if self.help_open {
-            chrome::render_help(frame, area);
+            chrome::render_help(frame);
         }
     }
 
-    /// Key bindings for the footer: the ones specific to what is on screen,
-    /// and the global ones.
-    ///
-    /// While text is being typed, `?` and `q` are text, so the global
-    /// bindings fall back to the keys that still work.
-    fn footer_hints(&self) -> (Hints, Hints) {
-        if self.help_open {
-            return (vec![("any key", "closes help")], Vec::new());
-        }
-        let (hints, typing) = match (&self.verification, self.screen) {
-            (Some(Verification::Running { .. }), _) => (vec![("Esc", "cancel")], false),
-            (Some(_), _) => (vec![("Enter", "back to settings")], false),
-            (None, Screen::Source) => (self.source.key_hints(), self.source.is_typing()),
-            (None, Screen::Target) => (self.target.key_hints(), false),
-            (None, Screen::Settings) => (self.settings.key_hints(), self.settings.is_typing()),
-            (None, Screen::Confirm) => (self.confirm.key_hints(), false),
-            (None, Screen::Progress) => (Vec::new(), false),
+    /// Draw the progress of a write that was started from the wizard: the
+    /// same bars and sidebar, with the write in the main panel.
+    pub fn render_progress(
+        &mut self,
+        frame: &mut Frame,
+        child: &WVState,
+        now: Instant,
+        info: ProgressInfo,
+    ) {
+        let cards = self.cards(None);
+        let burn = BurnButton::Busy(progress::burn_label(child));
+        let hints = self.progress.key_hints(child.is_finished());
+        let Some(panel) = self.render_frame(frame, &cards, &burn, &hints, TopKeys::Progress) else {
+            return;
         };
-        let global = if typing {
-            vec![("F1", "help")]
-        } else {
-            vec![("?", "help"), ("q", "quit")]
-        };
-        (hints, global)
+        let (title, note) = ProgressScreen::title_and_note(child);
+        let content = chrome::render_panel(frame, panel, title, note, true);
+        self.progress.render(frame, content, child, now, info);
+        self.progress.render_quit_modal(frame);
     }
 
-    /// Every key binding that currently does something.
-    #[cfg(test)]
+    /// Feed a key press into the progress screen.
+    pub fn handle_progress_key(&mut self, key: KeyEvent, child: &WVState) -> ProgressOutcome {
+        if key.kind != KeyEventKind::Press {
+            return ProgressOutcome::Stay;
+        }
+        self.progress.handle_key(key, child.result().is_some())
+    }
+
+    /// Key bindings that currently do something, for the bottom bar.
     pub fn key_hints(&self) -> Hints {
-        let (mut hints, global) = self.footer_hints();
-        hints.extend(global);
+        if self.help_open {
+            return vec![("any key", "closes help")];
+        }
+        match &self.verification {
+            Some(Verification::Running { .. }) => return vec![("Esc", "cancel")],
+            Some(_) => return vec![("Enter", "back to options")],
+            None => (),
+        }
+        if let Some(confirm) = &self.confirm {
+            return confirm.key_hints();
+        }
+        if self.burn_focused {
+            return vec![("Enter", "burn"), ("Tab", "section"), ("Esc", "back")];
+        }
+        let mut hints = match self.section {
+            Section::Image => self.source.key_hints(),
+            Section::Drive => self.target.key_hints(),
+            Section::Options => self.settings.key_hints(),
+        };
+        if !self.section_is_busy() {
+            hints.extend([("Tab", "section"), ("b", "burn")]);
+        }
         hints
-    }
-
-    /// Whether the help overlay is showing.
-    #[cfg(test)]
-    pub fn help_is_open(&self) -> bool {
-        self.help_open
     }
 }
 
-/// Draw the hash check: a progress bar while it runs, or what went wrong.
-fn render_verification(frame: &mut Frame, area: Rect, verification: &Verification) {
-    let block = Block::bordered().title(" Verifying the image ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let red = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
-    let dim = Style::new().fg(Color::DarkGray);
-
+/// Draw the hash check as a pop-up: a progress bar while it runs, or what
+/// went wrong.
+fn render_verification(frame: &mut Frame, verification: &Verification) {
+    let width = frame.area().width.saturating_sub(4).min(76);
     match verification {
         Verification::Running { check, done, total } => {
-            let [text_area, _, gauge_area, _] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(0),
-            ])
-            .areas(inner);
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "Computing the {} hash of the image: {} of {}",
-                    check.alg,
-                    format_size(*done),
-                    format_size(*total)
-                )),
-                text_area,
+            let inner = render_popup(
+                frame,
+                width,
+                6,
+                "Checking the image",
+                theme::bold(),
+                theme::border(true),
             );
             let ratio = if *total == 0 {
                 0.0
             } else {
-                (*done as f64 / *total as f64).clamp(0.0, 1.0)
+                *done as f64 / *total as f64
             };
+            let percent = format!(" {:>3}%", (ratio.clamp(0.0, 1.0) * 100.0).floor() as u64);
+            let mut bar = bar_spans(
+                ratio,
+                (inner.width as usize).saturating_sub(percent.len()),
+                theme::accent(),
+            );
+            bar.push(Span::styled(percent, theme::bold()));
             frame.render_widget(
-                Gauge::default()
-                    .ratio(ratio)
-                    .gauge_style(Style::new().fg(Color::Green)),
-                gauge_area,
+                Paragraph::new(vec![
+                    Line::default(),
+                    Line::raw(format!(
+                        "Computing its {} checksum: {} of {}",
+                        check.alg,
+                        format_size(*done),
+                        format_size(*total)
+                    )),
+                    Line::from(bar),
+                    Line::styled("Esc to cancel", theme::dim()),
+                ]),
+                inner,
             );
         }
         Verification::Mismatch {
             alg,
             expected,
             actual,
-        } => frame.render_widget(
-            Paragraph::new(vec![
-                Line::styled(format!("The {alg} hash does not match!"), red),
-                Line::default(),
-                Line::from(vec![
-                    Span::styled("Expected: ", dim),
-                    Span::raw(expected.clone()),
-                ]),
-                Line::from(vec![
-                    Span::styled("Actual:   ", dim),
-                    Span::raw(actual.clone()),
-                ]),
-                Line::default(),
-                Line::from("The image may be corrupted, or the hash belongs to another file."),
-                Line::from(
-                    "Go back and correct the hash, or clear it to continue without verification.",
-                ),
-            ])
-            .wrap(Wrap { trim: false }),
-            inner,
-        ),
-        Verification::Failed(message) => frame.render_widget(
-            Paragraph::new(vec![
-                Line::styled("The image could not be hashed.", red),
-                Line::default(),
-                Line::from(message.clone()),
-            ])
-            .wrap(Wrap { trim: false }),
-            inner,
-        ),
+        } => {
+            let inner = render_popup(
+                frame,
+                width,
+                13,
+                "Checksum does not match",
+                theme::danger(),
+                theme::danger(),
+            );
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::default(),
+                    Line::styled(format!("Expected {alg}:"), theme::dim()),
+                    Line::raw(expected.clone()),
+                    Line::styled("Actual:", theme::dim()),
+                    Line::raw(actual.clone()),
+                    Line::default(),
+                    Line::raw("The image may be corrupted, or the checksum is for another file."),
+                    Line::raw("Nothing has been written."),
+                    Line::styled(
+                        "Enter: go to the Checksum option to correct or clear it",
+                        theme::dim(),
+                    ),
+                ])
+                .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
+        Verification::Failed(message) => {
+            let inner = render_popup(
+                frame,
+                width,
+                9,
+                "The image could not be checked",
+                theme::danger(),
+                theme::danger(),
+            );
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::default(),
+                    Line::raw(message.clone()),
+                    Line::default(),
+                    Line::styled("Enter: back to the options", theme::dim()),
+                ])
+                .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
     }
 }

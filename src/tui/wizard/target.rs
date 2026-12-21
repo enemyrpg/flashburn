@@ -1,48 +1,36 @@
-//! The Target step: a live list of disks to burn the image to.
+//! The Drive section: a live list of drives to burn the image to.
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
     text::{Line, Span},
-    widgets::{Block, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, BorderType, Paragraph, Wrap},
 };
 
 use super::{
     chrome::{
-        ellipsize_end, ellipsize_start, format_size, render_summary_line, row_at, selection_style,
-        step_selection, text_width,
+        Hints, bar_spans, ellipsize_end, ellipsize_start, format_size, render_left_right,
+        render_rule, scroll_offset, split_rows, split_rows_from_bottom, step_selection, text_width,
     },
     state::{Outcome, SourceImage},
+    theme,
 };
 use crate::{
-    tui::targets::{ONLY_REMOVABLE_HINT, SHOW_ALL_WARNING, selectable_whole_disks},
-    util::device::WriteTarget,
+    tui::targets::{is_whole_physical_disk, selectable_whole_disks},
+    util::device::{Removable, Type, WriteTarget},
 };
 
-/// Rows moved per mouse wheel notch.
-const SCROLL_STEP: isize = 3;
+/// Height of one drive in the list: three lines inside a border.
+const CARD_HEIGHT: u16 = 5;
 
-/// Column widths of the disk table; the model column takes what is left.
-const DEVICE_WIDTH: u16 = 16;
-const SIZE_WIDTH: u16 = 12;
-const REMOVABLE_WIDTH: u16 = 9;
+/// Cards moved per mouse wheel notch.
+const SCROLL_STEP: isize = 1;
 
-/// Label of the "show all disks" checkbox, without the box itself.
-const SHOW_ALL_LABEL: &str = "Show all disks";
+/// The warning at the bottom of the section.
+pub const ERASE_WARNING: &str = "Burning erases everything on the chosen drive.";
 
-/// Which field of the Target screen receives key presses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TargetFocus {
-    /// The list of disks.
-    #[default]
-    List,
-    /// The "show all disks" checkbox.
-    ShowAll,
-}
-
-/// State of the Target step.
+/// State of the Drive section.
 #[derive(Debug, Default)]
 pub struct TargetScreen {
     /// Every disk on the system, or [`None`] until the first enumeration has
@@ -50,18 +38,39 @@ pub struct TargetScreen {
     all_disks: Option<Vec<WriteTarget>>,
     /// Targets that are always listed, whatever the filter says.
     pinned: Vec<WriteTarget>,
-    /// The disks that are listed, given `show_all`.
+    /// The drives that are listed, given `show_all`.
     visible: Vec<WriteTarget>,
     show_all: bool,
-    table: TableState,
-    focus: TargetFocus,
-    /// Where the list rows and the checkbox were last drawn, for mouse
-    /// hit-testing.
-    /// The row the last mouse click landed on. A row is opened by clicking
-    /// it twice; a click on a row that was merely preselected only selects.
+    /// The highlighted drive, as an index into `visible`.
+    selected: Option<usize>,
+    /// The first drive drawn, as an index into `visible`.
+    offset: usize,
+    /// The drive the last mouse click landed on. A drive is chosen by
+    /// clicking it twice; a click on one that was merely preselected only
+    /// selects.
     last_clicked: Option<usize>,
-    rows_area: Rect,
+    /// Where each drive and the "hidden drives" box were last drawn, for
+    /// mouse hit-testing.
+    card_areas: Vec<(Rect, usize)>,
     toggle_area: Rect,
+}
+
+/// The size of `target` as shown everywhere in the wizard.
+pub fn target_size_label(target: &WriteTarget) -> String {
+    match target.size.bytes() {
+        Some(bytes) => format_size(bytes),
+        None => "unknown size".into(),
+    }
+}
+
+/// One word for how `target` is attached, as far as the system tells us.
+pub fn target_kind_label(target: &WriteTarget) -> &'static str {
+    match (&target.removable, target.target_type) {
+        (_, Type::File) => "file",
+        (Removable::Yes, _) => "removable",
+        (Removable::No, _) => "internal",
+        (Removable::Unknown, _) => "unknown",
+    }
 }
 
 impl TargetScreen {
@@ -84,33 +93,56 @@ impl TargetScreen {
         self.refresh_visible();
     }
 
-    /// The disks currently listed.
-    #[cfg(test)]
+    /// The drives currently listed.
     pub fn visible_disks(&self) -> &[WriteTarget] {
         &self.visible
     }
 
-    /// The highlighted disk, if any.
+    /// The highlighted drive, if any.
     pub fn selected_disk(&self) -> Option<&WriteTarget> {
-        self.visible.get(self.table.selected()?)
+        self.visible.get(self.selected?)
     }
 
-    /// Whether non-removable disks are listed too.
+    /// Whether non-removable drives are listed too.
     #[cfg(test)]
     pub fn show_all(&self) -> bool {
         self.show_all
     }
 
-    /// Which field has the keyboard focus.
-    #[cfg(test)]
-    pub fn focus(&self) -> TargetFocus {
-        self.focus
+    /// Whether the first enumeration of disks has come back.
+    pub fn is_loaded(&self) -> bool {
+        self.all_disks.is_some()
+    }
+
+    /// How many whole drives are not removable, and so are listed only on
+    /// request.
+    fn internal_count(&self) -> usize {
+        self.all_disks
+            .iter()
+            .flatten()
+            .filter(|d| is_whole_physical_disk(d) && d.removable != Removable::Yes)
+            .count()
+    }
+
+    /// Title of the panel.
+    pub fn title(&self) -> &'static str {
+        "Drive"
+    }
+
+    /// Note shown next to the title.
+    pub fn note(&self) -> String {
+        match (self.is_loaded(), self.visible.len()) {
+            (false, _) => "looking for drives…".into(),
+            (true, 0) => "updates when you plug a drive in".into(),
+            (true, 1) => "1 drive".into(),
+            (true, n) => format!("{n} drives"),
+        }
     }
 
     fn refresh_visible(&mut self) {
         self.last_clicked = None;
         let previous = self.selected_disk().map(|d| d.devnode.clone());
-        let old_index = self.table.selected().unwrap_or(0);
+        let old_index = self.selected.unwrap_or(0);
 
         self.visible =
             selectable_whole_disks(self.all_disks.iter().flatten().cloned(), self.show_all);
@@ -119,8 +151,7 @@ impl TargetScreen {
         let index = previous
             .and_then(|devnode| self.visible.iter().position(|d| d.devnode == devnode))
             .unwrap_or(old_index.min(self.visible.len().saturating_sub(1)));
-        self.table
-            .select((!self.visible.is_empty()).then_some(index));
+        self.selected = (!self.visible.is_empty()).then_some(index);
     }
 
     fn toggle_show_all(&mut self) {
@@ -129,11 +160,7 @@ impl TargetScreen {
     }
 
     fn move_by(&mut self, delta: isize) {
-        self.table.select(step_selection(
-            self.table.selected(),
-            self.visible.len(),
-            delta,
-        ));
+        self.selected = step_selection(self.selected, self.visible.len(), delta);
     }
 
     fn choose(&self) -> Outcome {
@@ -146,26 +173,13 @@ impl TargetScreen {
     /// React to a key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         self.last_clicked = None;
-        match (key.code, self.focus) {
-            (KeyCode::Up | KeyCode::Char('k'), _) => {
-                self.focus = TargetFocus::List;
-                self.move_by(-1);
-            }
-            (KeyCode::Down | KeyCode::Char('j'), _) => {
-                self.focus = TargetFocus::List;
-                self.move_by(1);
-            }
-            (KeyCode::Home, _) => self.move_by(isize::MIN / 2),
-            (KeyCode::End, _) => self.move_by(isize::MAX / 2),
-            (KeyCode::Tab | KeyCode::BackTab, TargetFocus::List) => {
-                self.focus = TargetFocus::ShowAll
-            }
-            (KeyCode::Tab | KeyCode::BackTab, TargetFocus::ShowAll) => {
-                self.focus = TargetFocus::List
-            }
-            (KeyCode::Char('a'), _) => self.toggle_show_all(),
-            (KeyCode::Char(' ') | KeyCode::Enter, TargetFocus::ShowAll) => self.toggle_show_all(),
-            (KeyCode::Enter, TargetFocus::List) => return self.choose(),
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
+            KeyCode::Home => self.move_by(isize::MIN / 2),
+            KeyCode::End => self.move_by(isize::MAX / 2),
+            KeyCode::Char('a') => self.toggle_show_all(),
+            KeyCode::Enter => return self.choose(),
             _ => return Outcome::Ignored,
         }
         Outcome::Consumed
@@ -183,152 +197,261 @@ impl TargetScreen {
                 self.move_by(SCROLL_STEP)
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.toggle_area.contains((mouse.column, mouse.row).into()) {
-                    self.focus = TargetFocus::ShowAll;
+                let position = (mouse.column, mouse.row).into();
+                if self.toggle_area.contains(position) {
                     self.toggle_show_all();
                     return Outcome::Consumed;
                 }
-                let Some(index) = row_at(
-                    self.rows_area,
-                    self.table.offset(),
-                    self.visible.len(),
-                    mouse.column,
-                    mouse.row,
-                ) else {
+                let Some((_, index)) = self
+                    .card_areas
+                    .iter()
+                    .find(|(area, _)| area.contains(position))
+                    .copied()
+                else {
                     return Outcome::Ignored;
                 };
-                self.focus = TargetFocus::List;
-                if self.last_clicked == Some(index) && self.table.selected() == Some(index) {
+                if self.last_clicked == Some(index) && self.selected == Some(index) {
                     self.last_clicked = None;
                     return self.choose();
                 }
-                self.table.select(Some(index));
+                self.selected = Some(index);
                 self.last_clicked = Some(index);
-                return Outcome::Consumed;
             }
             _ => return Outcome::Ignored,
         }
         Outcome::Consumed
     }
 
-    /// Key bindings that currently do something, for the footer.
-    pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
-        let mut hints = vec![("↑↓", "move")];
-        match self.focus {
-            TargetFocus::List => hints.push(("Enter", "select")),
-            TargetFocus::ShowAll => hints.push(("Space", "toggle")),
-        }
-        hints.extend([("a", "all disks"), ("Tab", "next field"), ("Esc", "back")]);
-        hints
+    /// Key bindings that currently do something, for the bottom bar.
+    pub fn key_hints(&self) -> Hints {
+        vec![
+            ("↑↓", "move"),
+            ("Enter", "choose"),
+            (
+                "a",
+                if self.show_all {
+                    "removable only"
+                } else {
+                    "all drives"
+                },
+            ),
+        ]
     }
 
-    /// Draw the disk list into `area`. `source` is the image picked on the
-    /// previous step.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, source: Option<&SourceImage>) {
-        let block = Block::bordered().title(" Select the disk to write to ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let [source_area, _, table_area, toggle_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
-
-        render_summary_line(
-            frame,
-            source_area,
-            "Source: ",
-            source.map(|s| (s.path.to_string_lossy().into_owned(), s.describe())),
+    /// Draw the section into the content area of its panel.
+    ///
+    /// `source` is the chosen image and `image_bytes` its size once written,
+    /// if that is known (it is not for compressed images). `chosen` is the
+    /// drive picked earlier, if any.
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        source: Option<&SourceImage>,
+        image_bytes: Option<u64>,
+        chosen: Option<&WriteTarget>,
+    ) {
+        let [rest, warning_area] = split_rows_from_bottom(area, 2);
+        let [rule, warning] = split_rows(warning_area, 1);
+        render_rule(frame, rule);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                ellipsize_end(&format!("! {ERASE_WARNING}"), warning.width as usize),
+                theme::danger(),
+            )),
+            warning,
         );
 
-        let model_width = (table_area.width as usize)
-            .saturating_sub((DEVICE_WIDTH + SIZE_WIDTH + REMOVABLE_WIDTH + 3) as usize);
-        let rows = self.visible.iter().map(|d| {
-            Row::new([
-                ellipsize_start(&d.devnode.to_string_lossy(), DEVICE_WIDTH as usize),
-                ellipsize_end(&d.model.to_string(), model_width),
-                target_size_label(d),
-                d.removable.to_string(),
-            ])
-        });
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Length(DEVICE_WIDTH),
-                Constraint::Fill(1),
-                Constraint::Length(SIZE_WIDTH),
-                Constraint::Length(REMOVABLE_WIDTH),
-            ],
-        )
-        .header(
-            Row::new(["Device", "Model", "Size", "Removable"])
-                .style(Style::new().fg(Color::DarkGray)),
-        )
-        .row_highlight_style(selection_style(self.focus == TargetFocus::List));
+        // The box about internal drives is only there when there are any.
+        let internal = self.internal_count();
+        let toggle_height = if internal > 0 { 3 } else { 0 };
+        let [list_area, toggle_area] = split_rows_from_bottom(rest, toggle_height);
+        self.render_toggle(frame, toggle_area, internal);
 
-        frame.render_stateful_widget(table, table_area, &mut self.table);
-        self.rows_area = Rect {
-            y: table_area.y.saturating_add(1),
-            height: table_area.height.saturating_sub(1),
-            ..table_area
-        };
-
+        self.card_areas.clear();
         if self.visible.is_empty() {
-            let text = if self.all_disks.is_none() {
-                "Looking for disks…"
-            } else if self.show_all {
-                "No disks found."
+            let text = if !self.is_loaded() {
+                "Looking for drives…"
+            } else if self.show_all || internal == 0 {
+                "No drives found. Plug one in; it will appear here."
             } else {
-                "No removable disks found. Plug one in, or press a to show all disks."
+                "No removable drives found. Plug one in; it will appear here."
             };
             frame.render_widget(
                 Paragraph::new(text)
-                    .style(Style::new().fg(Color::DarkGray))
+                    .style(theme::dim())
                     .wrap(Wrap { trim: true }),
-                self.rows_area,
+                list_area,
             );
+            return;
         }
 
-        self.render_toggle(frame, toggle_area);
+        let per_page = (list_area.height / CARD_HEIGHT).max(1) as usize;
+        self.offset = scroll_offset(self.offset, self.selected, per_page, self.visible.len());
+        for (slot, index) in (self.offset..self.visible.len()).take(per_page).enumerate() {
+            let card = Rect {
+                y: list_area.y + slot as u16 * CARD_HEIGHT,
+                height: CARD_HEIGHT,
+                ..list_area
+            }
+            .intersection(list_area);
+            self.card_areas.push((card, index));
+            let drive = &self.visible[index];
+            render_drive(
+                frame,
+                card,
+                drive,
+                self.selected == Some(index),
+                focused,
+                chosen.is_some_and(|c| c.devnode == drive.devnode),
+                source.is_some(),
+                image_bytes,
+            );
+        }
     }
 
-    /// Draw the "show all disks" checkbox and the hint next to it.
-    fn render_toggle(&mut self, frame: &mut Frame, area: Rect) {
-        let checkbox = format!(
-            "[{}] {SHOW_ALL_LABEL}",
-            if self.show_all { 'x' } else { ' ' }
-        );
-        let width = (text_width(&checkbox) as u16).min(area.width);
-        self.toggle_area = Rect { width, ..area };
-
-        let checkbox_style = if self.focus == TargetFocus::ShowAll {
-            Style::new().add_modifier(Modifier::REVERSED)
+    /// Draw the dashed box that says how many internal drives are hidden.
+    fn render_toggle(&mut self, frame: &mut Frame, area: Rect, internal: usize) {
+        self.toggle_area = area;
+        if area.height == 0 {
+            return;
+        }
+        let noun = if internal == 1 { "drive" } else { "drives" };
+        let (text, style) = if self.show_all {
+            (
+                format!("Showing {internal} internal {noun} too · press a to hide"),
+                theme::danger(),
+            )
         } else {
-            Style::new()
+            (
+                format!("{internal} internal {noun} hidden · press a to show"),
+                theme::dim(),
+            )
         };
-        let hint = if self.show_all {
-            Span::styled(SHOW_ALL_WARNING, Style::new().fg(Color::Yellow))
-        } else {
-            Span::styled(ONLY_REMOVABLE_HINT, Style::new().fg(Color::DarkGray))
-        };
+        let block = Block::bordered()
+            .border_type(BorderType::LightDoubleDashed)
+            .border_style(theme::dim());
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
         frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(checkbox, checkbox_style),
-                Span::raw("  "),
-                hint,
-            ])),
-            area,
+            Paragraph::new(Line::styled(
+                format!(
+                    " {}",
+                    ellipsize_end(&text, (inner.width as usize).saturating_sub(2))
+                ),
+                style,
+            )),
+            inner,
         );
     }
 }
 
-/// The size of `target` as shown on every wizard screen.
-pub fn target_size_label(target: &WriteTarget) -> String {
-    match target.size.bytes() {
-        Some(bytes) => format_size(bytes),
-        None => "unknown size".into(),
+/// Draw one drive as a bordered three-line card.
+#[allow(clippy::too_many_arguments)]
+fn render_drive(
+    frame: &mut Frame,
+    area: Rect,
+    drive: &WriteTarget,
+    selected: bool,
+    focused: bool,
+    chosen: bool,
+    have_image: bool,
+    image_bytes: Option<u64>,
+) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(selected && focused));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let inner = Rect {
+        x: inner.x.saturating_add(1),
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    let width = inner.width as usize;
+    let row = |n: u16| {
+        Rect {
+            y: inner.y + n,
+            height: 1,
+            ..inner
+        }
+        .intersection(inner)
+    };
+
+    // Line 1: model and size. The marker makes the selection visible even
+    // without colour.
+    let marker = if selected { "> " } else { "  " };
+    let size = target_size_label(drive);
+    let model_room = width.saturating_sub(marker.len() + text_width(&size) + 2);
+    let name_style = if selected {
+        theme::selection(false)
+    } else {
+        theme::plain()
+    };
+    render_left_right(
+        frame,
+        row(0),
+        Line::from(vec![
+            Span::styled(marker, theme::accent()),
+            Span::styled(
+                ellipsize_end(&drive.model.to_string(), model_room),
+                name_style,
+            ),
+        ]),
+        Line::styled(size, theme::bold()),
+    );
+
+    // Line 2: device path and how it is attached.
+    let kind = target_kind_label(drive);
+    let mut right = vec![Span::styled(kind, theme::dim())];
+    if chosen {
+        right.insert(0, Span::styled("✓ chosen · ", theme::success()));
     }
+    let right = Line::from(right);
+    let path_room = width.saturating_sub(2 + right.width() + 2);
+    render_left_right(
+        frame,
+        row(1),
+        Line::styled(
+            format!(
+                "  {}",
+                ellipsize_start(&drive.devnode.to_string_lossy(), path_room)
+            ),
+            theme::dim(),
+        ),
+        right,
+    );
+
+    // Line 3: how much of the drive the image takes.
+    let usage = match (have_image, image_bytes, drive.size.bytes()) {
+        (false, _, _) => Line::styled("  choose an image to see how much it uses", theme::dim()),
+        (true, None, _) => Line::styled(
+            "  compressed image · size on the drive not known yet",
+            theme::dim(),
+        ),
+        (true, Some(_), None) => Line::styled("  drive size unknown", theme::dim()),
+        (true, Some(image), Some(total)) if image > total => Line::styled(
+            format!("  ! image does not fit: it needs {}", format_size(image)),
+            theme::danger(),
+        ),
+        (true, Some(image), Some(total)) => {
+            let ratio = if total == 0 {
+                0.0
+            } else {
+                image as f64 / total as f64
+            };
+            let label = if ratio < 0.01 {
+                " image uses <1%".to_owned()
+            } else {
+                format!(" image uses {:.0}%", ratio * 100.0)
+            };
+            let bar_width = width.saturating_sub(2 + text_width(&label)).min(40);
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(bar_spans(ratio, bar_width, theme::bar()));
+            spans.push(Span::styled(label, theme::dim()));
+            Line::from(spans)
+        }
+    };
+    frame.render_widget(Paragraph::new(usage), row(2));
 }

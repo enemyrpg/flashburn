@@ -1,28 +1,32 @@
-//! The full-screen setup wizard that opens when flashburn is run without a
+//! The full-screen wizard that opens when flashburn is run without a
 //! subcommand.
 //!
-//! The wizard walks through a fixed list of steps ([`state::Screen`]). All of
-//! its state lives in one [`WizardState`]; each screen is a render function
-//! from that state to widgets plus an input handler, which keeps every screen
-//! testable against ratatui's `TestBackend`. Anything that touches the outside
-//! world (disks, hashing) goes through a [`WizardBackend`].
+//! Everything is on one screen: a sidebar with a card per decision (image,
+//! drive, options) and the Burn button, and a main panel showing the active
+//! section. All of the wizard's state lives in one [`WizardState`]; each
+//! section is a render function from that state to widgets plus an input
+//! handler, which keeps it testable against ratatui's `TestBackend`. Anything
+//! that touches the outside world (disks, hashing) goes through a
+//! [`WizardBackend`]. Colours and attributes come from [`theme`].
 //!
-//! When the user confirms, the wizard hands over to the same start-or-escalate
-//! path and progress view that the `burn` subcommand uses.
+//! When the user confirms, the wizard starts the write through the same
+//! start-or-escalate path as the `burn` subcommand and then shows its own
+//! progress screen.
 
-use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration};
+use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration, time::Instant};
 
 use futures::{Stream, StreamExt as _, stream};
 use ratatui::{Terminal, prelude::Backend};
 use tokio::sync::{mpsc, oneshot};
 
 use self::{
-    state::{BurnPlan, Command, HEADER_HEIGHT, HashUpdate, Screen, WizardState},
+    progress::{ProgressInfo, ProgressOutcome},
+    state::{BurnPlan, Command, HashUpdate, WizardState},
     terminal::WizardTerminal,
 };
 use crate::{
     facade::{
-        DiskList, FlashburnFacade,
+        DiskList, FlashburnFacade, WVState,
         watch::Watch,
         workflow::{
             WorkflowState as _,
@@ -30,19 +34,22 @@ use crate::{
         },
     },
     logging::LogPaths,
-    tui::{fancy_ui, hashing::start_hashing, simple_ui, utils::TUICapture},
+    tui::{hashing::start_hashing, simple_ui},
     util::{device::WriteTarget, runtime::RemoteSpawn},
 };
 
 mod chrome;
 mod confirm;
+mod progress;
 mod settings;
+mod sidebar;
 mod source;
 mod state;
 mod target;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod theme;
 
 /// How often the wizard wakes up without input, to pick up changes to the
 /// list of disks and to the hash computation.
@@ -183,7 +190,7 @@ pub fn main(
     loop {
         let plan = {
             let (mut events, events_stopped) = spawn_event_task(&runtime);
-            let mut tui = WizardTerminal::enter()?;
+            let mut tui = WizardTerminal::enter(true)?;
             if cfg!(debug_assertions) && std::env::var_os(DEV_PANIC_VAR).is_some() {
                 tui.terminal().draw(|frame| state.render(frame))?;
                 panic!("{DEV_PANIC_VAR} is set");
@@ -225,29 +232,64 @@ pub fn main(
             }
         };
 
-        let mut tui = TUICapture::new()?;
-        // The progress view draws only what differs from a blank screen, so
-        // make sure the screen is blank.
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )?;
-        fancy_ui::run(
-            &runtime,
-            fancy_ui::Params {
-                terminal: tui.terminal(),
-                begin: &plan.workflow,
-                child_state,
-                terminal_events: crossterm::event::EventStream::new(),
-                log_paths: &log_paths,
-                header: Some((HEADER_HEIGHT, &|frame, area| {
-                    // Nothing can be revisited once the write has started.
-                    chrome::render_header(frame, area, Screen::Progress, &|_| false);
-                })),
+        // Mouse capture stays off from here on: the progress screen has
+        // nothing to click, and the user may want to select text.
+        let (mut events, events_stopped) = spawn_event_task(&runtime);
+        let mut tui = WizardTerminal::enter(false)?;
+        let result = progress_loop(
+            tui.terminal(),
+            &mut state,
+            std::iter::from_fn(|| events.blocking_recv()),
+            &child_state,
+            ProgressInfo {
+                hash_verified: plan.hash_verified,
+                log_path: log_paths.main(),
             },
         );
-        return Ok(());
+        drop(tui);
+        drop(events);
+        events_stopped.blocking_recv().ok();
+        return result;
     }
+}
+
+/// Show the progress of a running write until the user quits.
+fn progress_loop<B>(
+    terminal: &mut Terminal<B>,
+    state: &mut WizardState,
+    events: impl IntoIterator<Item = WizardEvent>,
+    child: &Watch<WVState>,
+    info: ProgressInfo,
+) -> anyhow::Result<()>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let mut draw = |state: &mut WizardState| -> anyhow::Result<()> {
+        let child = child.borrow();
+        terminal.draw(|frame| state.render_progress(frame, &child, Instant::now(), info))?;
+        Ok(())
+    };
+
+    draw(state)?;
+    for event in events {
+        match event {
+            WizardEvent::Tick | WizardEvent::Term(crossterm::event::Event::Resize(..)) => (),
+            WizardEvent::Term(crossterm::event::Event::Key(key)) => {
+                let outcome = state.handle_progress_key(key, &child.borrow());
+                if outcome == ProgressOutcome::Quit {
+                    break;
+                }
+            }
+            WizardEvent::Term(_) => continue,
+            WizardEvent::TermError(message) => {
+                tracing::error!("Error getting terminal event: {message}");
+                anyhow::bail!("Could not read from the terminal: {message}");
+            }
+        }
+        draw(state)?;
+    }
+    Ok(())
 }
 
 /// In debug builds, the plain file named by [`DEV_FILE_TARGET_VAR`] as an
@@ -330,7 +372,7 @@ where
             }
         }
         if let Some(disks) = backend.poll_disks() {
-            state.target.set_disks(disks);
+            state.set_disks(disks);
         }
         if let Some(update) = backend.poll_hash() {
             state.handle_hash_update(update);

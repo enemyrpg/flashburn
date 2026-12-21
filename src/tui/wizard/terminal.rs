@@ -28,8 +28,8 @@ static PANIC_HOOK: Once = Once::new();
 
 /// The terminal while the wizard owns it.
 ///
-/// Creating one switches to raw mode and the alternate screen and turns on
-/// mouse capture. Dropping it undoes all three. The same teardown also runs
+/// Creating one switches to raw mode and the alternate screen and, if asked,
+/// turns on mouse capture. Dropping it undoes all of that. The same teardown also runs
 /// if the program panics, because the program's panic handler aborts without
 /// unwinding and would otherwise leave the terminal unusable.
 pub struct WizardTerminal {
@@ -37,8 +37,8 @@ pub struct WizardTerminal {
 }
 
 impl WizardTerminal {
-    /// Take over the terminal.
-    pub fn enter() -> std::io::Result<Self> {
+    /// Take over the terminal. `mouse` says whether to capture the mouse.
+    pub fn enter(mouse: bool) -> std::io::Result<Self> {
         install_panic_hook();
 
         ACTIVE.store(true, Ordering::SeqCst);
@@ -49,12 +49,10 @@ impl WizardTerminal {
             // starting out blank. (`Terminal::clear` is avoided because it
             // asks the terminal for the cursor position, which not every
             // terminal answers.)
-            execute!(
-                stdout,
-                EnterAlternateScreen,
-                Clear(ClearType::All),
-                EnableMouseCapture
-            )?;
+            execute!(stdout, EnterAlternateScreen, Clear(ClearType::All))?;
+            if mouse {
+                execute!(stdout, EnableMouseCapture)?;
+            }
             Terminal::new(CrosstermBackend::new(stdout))
         })();
 

@@ -1,4 +1,5 @@
-//! The Source step: a file browser for picking the image to burn.
+//! The Image section: a file browser for picking the image to burn. The same
+//! browser, in a different mode, picks a checksum file.
 
 use std::{
     ffi::OsStr,
@@ -8,34 +9,37 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
     text::{Line, Span},
-    widgets::{Block, Cell, Paragraph, Row, Table, TableState},
+    widgets::{Block, BorderType, Paragraph},
 };
 
 use super::{
     chrome::{
-        ellipsize_end, ellipsize_start, format_size, row_at, selection_style, step_selection,
-        text_width,
+        Hints, ellipsize_end, ellipsize_start, fit, format_size, render_left_right, render_rule,
+        scroll_offset, split_rows, split_rows_from_bottom, step_selection, text_width,
     },
     state::{Outcome, SourceImage},
+    theme,
 };
-use crate::codec::compression::CompressionFormat;
+use crate::{codec::compression::CompressionFormat, tui::hashing::HashFromFile};
 
 /// File extensions (lowercase) treated as uncompressed disk images.
 const IMAGE_EXTENSIONS: &[&str] = &["iso", "img", "raw", "bin", "dd", "wic", "usb"];
 
-/// Column widths of the file table; the name column takes what is left.
-const SIZE_WIDTH: u16 = 10;
-const TYPE_WIDTH: u16 = 10;
+/// Parts of file names (lowercase) that conventionally mark a list of hashes.
+const HASH_FILE_MARKERS: &[&str] = &["md5", "sha1", "sha224", "sha256", "sha384", "sha512"];
 
-/// Rows moved per mouse wheel notch or PageUp/PageDown press.
+/// Widths of the size and type columns; the name takes what is left.
+const SIZE_WIDTH: usize = 9;
+const TYPE_WIDTH: usize = 10;
+
+/// Rows moved per mouse wheel notch and per PageUp/PageDown press.
 const SCROLL_STEP: isize = 3;
 const PAGE_STEP: isize = 10;
 
-/// File names (lowercase) that conventionally hold hashes of other files.
-const HASH_FILE_MARKERS: &[&str] = &["md5", "sha1", "sha224", "sha256", "sha384", "sha512"];
+/// Shown at the right of the path box while not typing.
+const INPUT_HINT: &str = "/ to filter or type a path";
 
 /// What the browser is being used to pick. Decides which files are
 /// highlighted and how the browser describes itself.
@@ -47,30 +51,6 @@ pub enum BrowseFor {
     HashFile,
 }
 
-impl BrowseFor {
-    fn title(self) -> &'static str {
-        match self {
-            BrowseFor::Image => " Select the image to burn ",
-            BrowseFor::HashFile => " Select a hash file ",
-        }
-    }
-
-    /// Whether a file with this name is the kind of file being looked for.
-    fn highlights(self, name: &str) -> bool {
-        match self {
-            BrowseFor::Image => looks_like_image(name),
-            BrowseFor::HashFile => looks_like_hash_file(name),
-        }
-    }
-
-    fn highlight_note(self) -> &'static str {
-        match self {
-            BrowseFor::Image => "Disk images are shown in green.",
-            BrowseFor::HashFile => "Hash files are shown in green.",
-        }
-    }
-}
-
 /// What kind of thing a browser row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -79,8 +59,8 @@ pub enum EntryKind {
     /// A directory that can be opened.
     Dir,
     /// A file of the kind being looked for: a disk image (possibly
-    /// compressed) or, when picking a hash file, a hash file.
-    Image,
+    /// compressed) or, when picking a checksum file, a hash file.
+    Wanted,
     /// Any other file. It can still be picked.
     Other,
 }
@@ -97,29 +77,18 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Text for the Type column.
-    fn type_label(&self, purpose: BrowseFor) -> String {
+    /// Text for the type column.
+    fn type_label(&self) -> String {
         match self.kind {
-            EntryKind::Image if purpose == BrowseFor::HashFile => "hash file".into(),
-            EntryKind::Parent | EntryKind::Dir => "directory".into(),
-            EntryKind::Other => String::new(),
-            // Compressed images are labelled by their extension ("xz image"),
-            // which is shorter than the format's full name.
-            EntryKind::Image => match Path::new(&self.name)
-                .extension()
-                .and_then(OsStr::to_str)
-                .map(str::to_lowercase)
-            {
-                Some(ext) if !CompressionFormat::detect_from_extension(&ext).is_identity() => {
-                    format!("{ext} image")
-                }
-                _ => "image".into(),
-            },
+            EntryKind::Parent | EntryKind::Dir => "folder".into(),
+            _ if looks_like_image(&self.name) => image_type_label(&self.name),
+            _ if looks_like_hash_file(&self.name) => "hash file".into(),
+            _ => String::new(),
         }
     }
 }
 
-/// Which field of the Source screen receives key presses.
+/// Which part of the browser receives key presses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceFocus {
     /// The list of files.
@@ -128,7 +97,7 @@ pub enum SourceFocus {
     Input,
 }
 
-/// State of the Source step.
+/// State of the file browser.
 #[derive(Debug)]
 pub struct SourceScreen {
     purpose: BrowseFor,
@@ -137,7 +106,10 @@ pub struct SourceScreen {
     entries: Vec<Entry>,
     /// Indices into `entries` that pass the current filter.
     visible: Vec<usize>,
-    table: TableState,
+    /// The highlighted row, as an index into `visible`.
+    selected: Option<usize>,
+    /// The first row drawn, as an index into `visible`.
+    offset: usize,
     focus: SourceFocus,
     /// Text of the path/filter field. Text without a `/` filters the list as
     /// it is typed; text with one is a path to jump to on Enter.
@@ -148,8 +120,13 @@ pub struct SourceScreen {
     /// The row the last mouse click landed on. A row is opened by clicking
     /// it twice; a click on a row that was merely preselected only selects.
     last_clicked: Option<usize>,
-    /// Where the list rows were last drawn, for mouse hit-testing.
+    /// The checksum file found for a file, remembered so the directory is
+    /// not searched again on every draw.
+    hash_lookup: Option<(PathBuf, Option<HashFromFile>)>,
+    /// Where the list rows and the path box were last drawn, for mouse
+    /// hit-testing.
     rows_area: Rect,
+    input_area: Rect,
 }
 
 /// Whether a file name looks like a disk image we can burn.
@@ -162,8 +139,6 @@ pub fn looks_like_image(name: &str) -> bool {
         || !CompressionFormat::detect_from_extension(&ext).is_identity()
 }
 
-/// Read `dir` into browser rows: `..` first, then directories, then files,
-/// each group sorted case-insensitively.
 /// Whether a file name looks like a list of hashes, such as `SHA256SUMS` or
 /// `image.iso.sha256`.
 pub fn looks_like_hash_file(name: &str) -> bool {
@@ -171,6 +146,31 @@ pub fn looks_like_hash_file(name: &str) -> bool {
     HASH_FILE_MARKERS.iter().any(|m| name.contains(m))
 }
 
+/// Short description of an image by its extension: `ISO image` for the
+/// uncompressed kinds, `xz image` for compressed ones.
+pub fn image_type_label(name: &str) -> String {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    if ext.is_empty() {
+        "image".into()
+    } else if CompressionFormat::detect_from_extension(&ext).is_identity() {
+        format!("{} image", ext.to_uppercase())
+    } else {
+        format!("{ext} image")
+    }
+}
+
+/// The shortest description of an image: its extension, in capitals for the
+/// uncompressed kinds (`ISO`) and as is for compressed ones (`xz`).
+pub fn image_kind_short(name: &str) -> String {
+    image_type_label(name).trim_end_matches(" image").to_owned()
+}
+
+/// Read `dir` into browser rows: `..` first, then directories, then files,
+/// each group sorted case-insensitively.
 fn read_entries(dir: &Path, show_hidden: bool, purpose: BrowseFor) -> std::io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
 
@@ -184,10 +184,14 @@ fn read_entries(dir: &Path, show_hidden: bool, purpose: BrowseFor) -> std::io::R
         // links are listed as plain files.
         let meta = std::fs::metadata(dirent.path()).ok();
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let wanted = match purpose {
+            BrowseFor::Image => looks_like_image(&name),
+            BrowseFor::HashFile => looks_like_hash_file(&name),
+        };
         let kind = if is_dir {
             EntryKind::Dir
-        } else if purpose.highlights(&name) {
-            EntryKind::Image
+        } else if wanted {
+            EntryKind::Wanted
         } else {
             EntryKind::Other
         };
@@ -215,7 +219,7 @@ fn read_entries(dir: &Path, show_hidden: bool, purpose: BrowseFor) -> std::io::R
 }
 
 impl SourceScreen {
-    /// Open the browser in `dir`.
+    /// Open the browser in `dir`, for picking the image.
     ///
     /// If `dir` cannot be read the browser falls back to `/` and shows the
     /// error.
@@ -233,13 +237,16 @@ impl SourceScreen {
             cwd: PathBuf::from("/"),
             entries: Vec::new(),
             visible: Vec::new(),
-            table: TableState::default(),
+            selected: None,
+            offset: 0,
             focus: SourceFocus::List,
             input: String::new(),
             show_hidden: false,
             message: None,
             last_clicked: None,
+            hash_lookup: None,
             rows_area: Rect::default(),
+            input_area: Rect::default(),
         };
         if !screen.open_dir(&dir) {
             let message = screen.message.take();
@@ -250,7 +257,6 @@ impl SourceScreen {
     }
 
     /// The directory currently listed.
-    #[cfg(test)]
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
@@ -263,11 +269,11 @@ impl SourceScreen {
 
     /// The highlighted row, if any.
     pub fn selected_entry(&self) -> Option<&Entry> {
-        let index = *self.visible.get(self.table.selected()?)?;
+        let index = *self.visible.get(self.selected?)?;
         self.entries.get(index)
     }
 
-    /// Which field has the keyboard focus.
+    /// Which part of the browser has the keyboard focus.
     #[cfg(test)]
     pub fn focus(&self) -> SourceFocus {
         self.focus
@@ -276,6 +282,32 @@ impl SourceScreen {
     /// Whether key presses currently go into the path/filter field.
     pub fn is_typing(&self) -> bool {
         self.focus == SourceFocus::Input
+    }
+
+    /// Title of the panel the browser is shown in.
+    pub fn title(&self) -> &'static str {
+        match self.purpose {
+            BrowseFor::Image => "Image",
+            BrowseFor::HashFile => "Checksum file",
+        }
+    }
+
+    /// Note shown next to the title: how many things are listed.
+    pub fn note(&self) -> String {
+        let count = self
+            .visible_kinds()
+            .filter(|k| *k != EntryKind::Parent)
+            .count();
+        let noun = if count == 1 { "item" } else { "items" };
+        if self.input.is_empty() || self.input_is_path() {
+            format!("{count} {noun}")
+        } else {
+            format!("{count} {noun} match")
+        }
+    }
+
+    fn visible_kinds(&self) -> impl Iterator<Item = EntryKind> + '_ {
+        self.visible.iter().map(|&i| self.entries[i].kind)
     }
 
     /// Highlight the row called `name`, if it is listed.
@@ -288,7 +320,7 @@ impl SourceScreen {
             .iter()
             .position(|&i| self.entries[i].name == name)
         {
-            self.table.select(Some(pos));
+            self.selected = Some(pos);
         }
     }
 
@@ -332,16 +364,12 @@ impl SourceScreen {
             .filter(|(_, e)| needle.is_empty() || e.name.to_lowercase().contains(&needle))
             .map(|(i, _)| i)
             .collect();
-        *self.table.offset_mut() = 0;
-        self.table.select((!self.visible.is_empty()).then_some(0));
+        self.offset = 0;
+        self.selected = (!self.visible.is_empty()).then_some(0);
     }
 
     fn move_by(&mut self, delta: isize) {
-        self.table.select(step_selection(
-            self.table.selected(),
-            self.visible.len(),
-            delta,
-        ));
+        self.selected = step_selection(self.selected, self.visible.len(), delta);
     }
 
     /// Go to the parent directory and highlight the directory we came from.
@@ -369,7 +397,7 @@ impl SourceScreen {
                 self.open_dir(&self.cwd.join(&entry.name));
                 Outcome::Consumed
             }
-            EntryKind::Image | EntryKind::Other => self.choose(&self.cwd.join(&entry.name)),
+            EntryKind::Wanted | EntryKind::Other => self.choose(&self.cwd.join(&entry.name)),
         }
     }
 
@@ -447,7 +475,6 @@ impl SourceScreen {
                 self.refilter();
                 self.focus = SourceFocus::Input;
             }
-            KeyCode::Tab | KeyCode::BackTab => self.focus = SourceFocus::Input,
             KeyCode::Char('.') => {
                 self.show_hidden = !self.show_hidden;
                 let selected = self.selected_entry().map(|e| e.name.clone());
@@ -491,7 +518,6 @@ impl SourceScreen {
             }
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
-            KeyCode::Tab | KeyCode::BackTab => self.focus = SourceFocus::List,
             _ => (),
         }
         // While typing, every key belongs to the text field, so nothing falls
@@ -511,42 +537,45 @@ impl SourceScreen {
                 self.move_by(SCROLL_STEP)
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                let Some(index) = row_at(
-                    self.rows_area,
-                    self.table.offset(),
-                    self.visible.len(),
-                    mouse.column,
-                    mouse.row,
-                ) else {
+                let position = (mouse.column, mouse.row).into();
+                if self.input_area.contains(position) {
+                    self.last_clicked = None;
+                    self.focus = SourceFocus::Input;
+                    return Outcome::Consumed;
+                }
+                if !self.rows_area.contains(position) {
                     return Outcome::Ignored;
-                };
+                }
+                let index = self.offset + (mouse.row - self.rows_area.y) as usize;
+                if index >= self.visible.len() {
+                    return Outcome::Ignored;
+                }
                 self.focus = SourceFocus::List;
-                if self.last_clicked == Some(index) && self.table.selected() == Some(index) {
+                if self.last_clicked == Some(index) && self.selected == Some(index) {
                     self.last_clicked = None;
                     return self.activate();
                 }
-                self.table.select(Some(index));
+                self.selected = Some(index);
                 self.last_clicked = Some(index);
-                return Outcome::Consumed;
             }
             _ => return Outcome::Ignored,
         }
         Outcome::Consumed
     }
 
-    /// Key bindings that currently do something, for the footer.
-    pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
+    /// Key bindings that currently do something, for the bottom bar.
+    pub fn key_hints(&self) -> Hints {
         match self.focus {
             SourceFocus::List => {
                 let mut hints = vec![
                     ("↑↓", "move"),
                     ("Enter", "open/select"),
                     ("Bksp", "up"),
-                    ("/", "path/filter"),
+                    ("/", "filter/path"),
                     (".", "hidden"),
                 ];
                 if self.purpose != BrowseFor::Image {
-                    hints.push(("Esc", "cancel"));
+                    hints.insert(2, ("Esc", "cancel"));
                 }
                 hints
             }
@@ -554,139 +583,207 @@ impl SourceScreen {
         }
     }
 
-    /// Draw the file browser into `area`.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::bordered().title(self.purpose.title());
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let [dir_area, table_area, status_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
-
-        let label = "Directory: ";
-        let dir = ellipsize_start(
-            &self.cwd.to_string_lossy(),
-            (dir_area.width as usize).saturating_sub(label.len()),
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(label, Style::new().fg(Color::DarkGray)),
-                Span::raw(dir),
-            ])),
-            dir_area,
-        );
-
-        let name_width =
-            (table_area.width as usize).saturating_sub((SIZE_WIDTH + TYPE_WIDTH + 2) as usize);
-        let rows = self.visible.iter().map(|&i| {
-            let entry = &self.entries[i];
-            let (name, style) = match entry.kind {
-                EntryKind::Parent | EntryKind::Dir => (
-                    format!(
-                        "{}/",
-                        ellipsize_end(&entry.name, name_width.saturating_sub(1))
-                    ),
-                    Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
-                ),
-                EntryKind::Image => (
-                    ellipsize_end(&entry.name, name_width),
-                    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                ),
-                EntryKind::Other => (ellipsize_end(&entry.name, name_width), Style::new()),
-            };
-            let size = entry.size.map(format_size).unwrap_or_default();
-            Row::new([
-                Cell::from(name),
-                Cell::from(Line::from(size).right_aligned()),
-                Cell::from(entry.type_label(self.purpose)),
-            ])
-            .style(style)
-        });
-
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Fill(1),
-                Constraint::Length(SIZE_WIDTH),
-                Constraint::Length(TYPE_WIDTH),
-            ],
-        )
-        .header(Row::new(["Name", "      Size", "Type"]).style(Style::new().fg(Color::DarkGray)))
-        .row_highlight_style(selection_style(self.focus == SourceFocus::List));
-
-        frame.render_stateful_widget(table, table_area, &mut self.table);
-        self.rows_area = Rect {
-            y: table_area.y.saturating_add(1),
-            height: table_area.height.saturating_sub(1),
-            ..table_area
+    /// Draw the browser into the content area of its panel. `focused` says
+    /// whether the browser has the keyboard focus.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let [path_area, rest] = split_rows(area, 3);
+        let status_height = match self.purpose {
+            BrowseFor::Image => 3,
+            BrowseFor::HashFile => 2,
         };
+        let [list_area, status_area] = split_rows_from_bottom(rest, status_height);
 
-        if self.visible.is_empty() && self.rows_area.height > 0 {
-            let text = if self.input.is_empty() {
-                "This directory is empty."
-            } else {
-                "Nothing here matches the filter."
-            };
-            frame.render_widget(
-                Paragraph::new(text).style(Style::new().fg(Color::DarkGray)),
-                Rect {
-                    height: 1,
-                    ..self.rows_area
-                },
-            );
-        }
+        self.render_path_box(frame, path_area, focused);
+        self.render_list(frame, list_area, focused);
 
-        self.render_status(frame, status_area);
+        let [rule, status] = split_rows(status_area, 1);
+        render_rule(frame, rule);
+        frame.render_widget(Paragraph::new(self.status_lines(status.width)), status);
     }
 
-    /// Draw the bottom line: the text field while typing, otherwise the last
-    /// error, the active filter, or an item count.
-    fn render_status(&self, frame: &mut Frame, area: Rect) {
-        let line = if self.is_typing() {
+    /// Draw the box holding the current directory, or the text being typed.
+    fn render_path_box(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let typing = self.is_typing();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(theme::border(typing && focused));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.input_area = area;
+        let inner = Rect {
+            x: inner.x.saturating_add(1),
+            width: inner.width.saturating_sub(2),
+            ..inner
+        };
+
+        if typing || !self.input.is_empty() {
             let label = if self.input_is_path() {
                 "Go to: "
             } else {
                 "Filter: "
             };
-            let shown = ellipsize_start(
-                &self.input,
-                (area.width as usize).saturating_sub(label.len() + 1),
-            );
-            let cursor_x = area.x + (label.len() + text_width(&shown)) as u16;
-            if cursor_x < area.right() {
-                frame.set_cursor_position((cursor_x, area.y));
+            let room = (inner.width as usize).saturating_sub(label.len() + 1);
+            let shown = ellipsize_start(&self.input, room);
+            if typing && focused {
+                let cursor_x = inner.x + (label.len() + text_width(&shown)) as u16;
+                if cursor_x < inner.right() {
+                    frame.set_cursor_position((cursor_x, inner.y));
+                }
             }
-            Line::from(vec![
-                Span::styled(label, Style::new().add_modifier(Modifier::BOLD)),
-                Span::raw(shown),
-            ])
-        } else if let Some(message) = &self.message {
-            Line::styled(message.clone(), Style::new().fg(Color::Red))
-        } else if !self.input.is_empty() {
-            Line::from(vec![
-                Span::styled("Filter: ", Style::new().add_modifier(Modifier::BOLD)),
-                Span::raw(self.input.clone()),
-                Span::styled("  (Esc clears)", Style::new().fg(Color::DarkGray)),
-            ])
+            let hint = if typing { "" } else { "Esc clears" };
+            render_left_right(
+                frame,
+                inner,
+                Line::from(vec![Span::styled(label, theme::bold()), Span::raw(shown)]),
+                Line::styled(hint, theme::dim()),
+            );
         } else {
-            let files = self
-                .entries
-                .iter()
-                .filter(|e| e.kind != EntryKind::Parent)
-                .count();
-            Line::styled(
-                format!(
-                    "{files} item{}. {}",
-                    if files == 1 { "" } else { "s" },
-                    self.purpose.highlight_note()
-                ),
-                Style::new().fg(Color::DarkGray),
-            )
+            let room = (inner.width as usize).saturating_sub(INPUT_HINT.len() + 2);
+            render_left_right(
+                frame,
+                inner,
+                Line::raw(ellipsize_start(&self.cwd.to_string_lossy(), room)),
+                Line::styled(INPUT_HINT, theme::dim()),
+            );
+        }
+    }
+
+    /// Draw the visible rows of the file list.
+    fn render_list(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        self.rows_area = area;
+        let height = area.height as usize;
+        self.offset = scroll_offset(self.offset, self.selected, height, self.visible.len());
+
+        if self.visible.is_empty() {
+            let text = if self.input.is_empty() {
+                "This folder is empty."
+            } else {
+                "Nothing here matches the filter."
+            };
+            frame.render_widget(Paragraph::new(text).style(theme::dim()), area);
+            return;
+        }
+
+        let list_focused = focused && self.focus == SourceFocus::List;
+        // One cell for the selection bar, then the three columns.
+        let name_width = (area.width as usize).saturating_sub(1 + SIZE_WIDTH + TYPE_WIDTH + 2);
+        let lines: Vec<Line> = self
+            .visible
+            .iter()
+            .enumerate()
+            .skip(self.offset)
+            .take(height)
+            .map(|(row, &i)| {
+                let entry = &self.entries[i];
+                let (name, style) = match entry.kind {
+                    EntryKind::Parent | EntryKind::Dir => {
+                        (format!("{}/", entry.name), theme::folder())
+                    }
+                    EntryKind::Wanted => (entry.name.clone(), theme::wanted_file()),
+                    EntryKind::Other => (entry.name.clone(), theme::dim()),
+                };
+                let size = entry.size.map(format_size).unwrap_or_default();
+                let text = format!(
+                    "{} {size:>size_width$} {}",
+                    fit(&name, name_width),
+                    fit(&entry.type_label(), TYPE_WIDTH),
+                    size_width = SIZE_WIDTH,
+                );
+                if self.selected == Some(row) {
+                    Line::from(vec![
+                        Span::styled("▌", theme::accent()),
+                        Span::styled(text, theme::selection(list_focused)),
+                    ])
+                } else {
+                    Line::from(vec![Span::raw(" "), Span::styled(text, style)])
+                }
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// The checksum file that lists `path`, looked up once per path.
+    fn hash_for(&mut self, path: &Path) -> Option<&HashFromFile> {
+        if self.hash_lookup.as_ref().map(|(p, _)| p.as_path()) != Some(path) {
+            self.hash_lookup = Some((path.to_owned(), HashFromFile::discover(path)));
+        }
+        self.hash_lookup
+            .as_ref()
+            .and_then(|(_, found)| found.as_ref())
+    }
+
+    /// What is known about the highlighted row, for the bottom of the panel.
+    fn status_lines(&mut self, width: u16) -> Vec<Line<'static>> {
+        let width = width as usize;
+        if let Some(message) = &self.message {
+            return vec![Line::styled(
+                format!("! {}", ellipsize_end(message, width.saturating_sub(2))),
+                theme::danger(),
+            )];
+        }
+        let Some(entry) = self.selected_entry().cloned() else {
+            return Vec::new();
         };
-        frame.render_widget(Paragraph::new(line), area);
+        let size = entry.size.map(format_size).unwrap_or_default();
+
+        let first = match (entry.kind, self.purpose) {
+            (EntryKind::Parent, _) => Line::styled("Parent folder · Enter to open", theme::dim()),
+            (EntryKind::Dir, _) => Line::styled("Folder · Enter to open", theme::dim()),
+            (EntryKind::Wanted, BrowseFor::HashFile) => Line::styled(
+                format!("✓ Looks like a checksum file, {size}"),
+                theme::success(),
+            ),
+            (EntryKind::Other, BrowseFor::HashFile) => Line::styled(
+                format!("○ Not named like a checksum file, {size} · can still be tried"),
+                theme::dim(),
+            ),
+            (EntryKind::Wanted, BrowseFor::Image) => {
+                let compression =
+                    CompressionFormat::detect_from_path(&entry.name).filter(|cf| !cf.is_identity());
+                let text = match compression {
+                    Some(cf) => format!("✓ Disk image compressed with {cf}, {size}"),
+                    None => format!(
+                        "✓ {}, {size}, not compressed",
+                        image_type_label(&entry.name)
+                    ),
+                };
+                Line::styled(text, theme::success())
+            }
+            (EntryKind::Other, BrowseFor::Image) => Line::styled(
+                format!("○ Not recognised as a disk image, {size} · can still be used"),
+                theme::dim(),
+            ),
+        };
+        let mut lines = vec![first];
+
+        let is_file = matches!(entry.kind, EntryKind::Wanted | EntryKind::Other);
+        if self.purpose == BrowseFor::Image && is_file {
+            let path = self.cwd.join(&entry.name);
+            lines.push(match self.hash_for(&path) {
+                Some(found) => {
+                    let alg = match found.algs.as_slice() {
+                        [alg] => alg.to_string(),
+                        _ => "Checksum".into(),
+                    };
+                    Line::styled(
+                        format!(
+                            "✓ {alg} found in {}, verified before writing",
+                            found.file_name
+                        ),
+                        theme::success(),
+                    )
+                }
+                None => Line::styled("○ No checksum file found next to it", theme::dim()),
+            });
+        }
+
+        lines
+            .into_iter()
+            .map(|line| {
+                let style = line.style;
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                Line::styled(ellipsize_end(&text, width), style)
+            })
+            .collect()
     }
 }

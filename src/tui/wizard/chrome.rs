@@ -1,43 +1,40 @@
-//! The parts of the wizard that are the same on every screen: the step header,
-//! the key-binding footer, the help overlay, and a few small drawing helpers.
+//! The parts of the wizard that are the same whatever section is showing:
+//! the top and bottom bars, panels, pop-ups, the help, and small text helpers.
 
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::state::Screen;
+use super::theme;
 
-/// Program name shown at the left of the header when there is room for it.
-const APP_NAME: &str = " flashburn ";
-
-/// Separator drawn between two steps in the header.
-const STEP_SEPARATOR: &str = "›";
+/// Program name shown in the top bar.
+const APP_NAME: &str = "flashburn";
 
 /// The key and mouse reference shown by the help overlay, as `(input, what
 /// it does)`. An empty input marks a section heading. Kept short enough to
 /// fit the smallest terminal the wizard accepts.
 const HELP: &[(&str, &str)] = &[
     ("", "Keyboard"),
+    ("Tab  Shift+Tab", "next / previous section"),
+    ("1  2  3", "Image, Drive, Options"),
     ("↑ ↓  k j", "move"),
     ("Enter", "open, select, press"),
+    ("← →  Space", "change an option"),
     ("Esc  Backspace", "back / up a directory"),
-    ("Tab  Shift+Tab", "next / previous field"),
-    ("← →  Space", "change a choice"),
-    ("/", "filter files or type a path"),
-    (".", "show hidden files"),
-    ("a", "show all disks"),
+    ("/   .", "filter or type a path / hidden files"),
+    ("a", "show internal drives too"),
+    ("b", "burn (asks first)"),
     ("?  F1", "help (F1 while typing)"),
     ("q  Ctrl+C", "quit (Ctrl+C while typing)"),
     ("", "Mouse"),
     ("Click", "select, focus, press"),
-    ("Second click", "open the selected row"),
-    ("Burn button", "click twice to burn"),
-    ("Step in header", "go back to that step"),
+    ("Second click", "open or choose the selected row"),
+    ("Erase and burn", "click twice to burn"),
     ("Wheel", "scroll a list"),
 ];
 
@@ -46,161 +43,209 @@ pub fn text_width(text: &str) -> usize {
     text.width()
 }
 
-/// Draw the header listing every step with `current` highlighted.
-///
-/// Steps for which `can_visit` is false are dimmed. Returns where each step
-/// was drawn so mouse clicks can be mapped back to a step.
-pub fn render_header(
-    frame: &mut Frame,
-    area: Rect,
-    current: Screen,
-    can_visit: &dyn Fn(Screen) -> bool,
-) -> Vec<(Rect, Screen)> {
-    let step_label = |i: usize, step: Screen| format!(" {} {} ", i + 1, step.title());
-    let steps_width: usize = Screen::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(i, step)| text_width(&step_label(i, step)))
-        .sum::<usize>()
-        + Screen::ALL.len()
-        - 1;
+/// `(key, action)` pairs for the bottom bar.
+pub type Hints = Vec<(&'static str, &'static str)>;
 
-    // The program name is the first thing to go when space is tight.
-    let mut spans = Vec::new();
-    let mut x = area.x;
-    if steps_width + APP_NAME.len() <= area.width as usize {
-        spans.push(Span::styled(
-            APP_NAME,
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-        x += APP_NAME.len() as u16;
-    }
-
-    let mut step_areas = Vec::new();
-    for (i, step) in Screen::ALL.into_iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(
-                STEP_SEPARATOR,
-                Style::new().fg(Color::DarkGray),
-            ));
-            x = x.saturating_add(1);
-        }
-
-        let style = if step == current {
-            Style::new()
-                .add_modifier(Modifier::BOLD)
-                .add_modifier(Modifier::REVERSED)
-        } else if can_visit(step) {
-            Style::new()
-        } else {
-            Style::new().fg(Color::DarkGray)
-        };
-
-        let span = Span::styled(step_label(i, step), style);
-        let width = span.width() as u16;
-        if x < area.right() {
-            let visible = width.min(area.right() - x);
-            step_areas.push((Rect::new(x, area.y, visible, 1), step));
-        }
-        x = x.saturating_add(width);
-        spans.push(span);
-    }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).block(Block::new().borders(Borders::BOTTOM)),
-        area,
-    );
-
-    step_areas
+/// Which always-available keys the top bar advertises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopKeys {
+    /// `?` for help and `q` to quit.
+    Normal,
+    /// Text is being typed, where `?` and `q` are text: `F1` and `Ctrl+C`.
+    Typing,
+    /// A write is running or has ended: only `q`.
+    Progress,
 }
 
-/// A push button, highlighted when it has the focus.
-pub fn button(label: &str, focused: bool) -> Span<'static> {
-    let style = if focused {
-        Style::new()
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::REVERSED)
-    } else {
-        Style::new()
+/// Draw the top bar: program name and version on the left, the always
+/// available keys on the right, and a thin rule underneath.
+pub fn render_top_bar(frame: &mut Frame, area: Rect, keys: TopKeys) {
+    let [bar, rule] = split_rows(area, 1);
+    let left = Line::from(vec![
+        Span::styled(format!(" {APP_NAME}"), theme::accent()),
+        Span::styled(format!(" {}", env!("CARGO_PKG_VERSION")), theme::dim()),
+    ]);
+    let pairs: &[(&str, &str)] = match keys {
+        TopKeys::Normal => &[("?", "help"), ("q", "quit")],
+        TopKeys::Typing => &[("F1", "help"), ("Ctrl+C", "quit")],
+        TopKeys::Progress => &[("q", "quit")],
     };
-    Span::styled(format!("[ {label} ]"), style)
+    let mut spans = Vec::new();
+    for (i, (key, action)) in pairs.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled(*key, theme::key()));
+        spans.push(Span::styled(format!(" {action}"), theme::dim()));
+    }
+    spans.push(Span::raw(" "));
+    render_left_right(frame, bar, left, Line::from(spans));
+    render_rule(frame, rule);
 }
 
-/// The spans of one footer hint and their total width.
-fn hint_spans(key: &str, action: &str) -> (Vec<Span<'static>>, usize) {
-    let spans = vec![
-        Span::raw(" "),
-        Span::styled(key.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {action} "), Style::new().fg(Color::DarkGray)),
-    ];
-    let width = spans.iter().map(Span::width).sum();
-    (spans, width)
-}
-
-/// Draw the footer listing `(key, action)` bindings.
-///
-/// The `global` bindings are always shown, at the right edge. The `hints` for
-/// the current screen fill the rest from the left; the ones that do not fit
-/// are left out, last first.
-pub fn render_footer(
+/// Draw the bottom bar: a notice if there is one, otherwise the key hints
+/// for what is on screen. Hints that do not fit are left out, last first.
+pub fn render_bottom_bar(
     frame: &mut Frame,
     area: Rect,
     hints: &[(&str, &str)],
-    global: &[(&str, &str)],
+    notice: Option<&str>,
 ) {
-    let (global_spans, global_width): (Vec<_>, Vec<_>) =
-        global.iter().map(|(k, a)| hint_spans(k, a)).unzip();
-    let global_width: usize = global_width.iter().sum();
-    let global_width = global_width.min(area.width as usize) as u16;
-
-    let left_area = Rect {
-        width: area.width - global_width,
-        ..area
-    };
-    let right_area = Rect {
-        x: area.x + left_area.width,
-        width: global_width,
-        ..area
-    };
+    if let Some(notice) = notice {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!(
+                    " ! {}",
+                    ellipsize_end(notice, (area.width as usize).saturating_sub(3))
+                ),
+                theme::danger(),
+            )),
+            area,
+        );
+        return;
+    }
 
     let mut spans = Vec::new();
     let mut used = 0;
     for (key, action) in hints {
-        let (hint, width) = hint_spans(key, action);
-        if used + width > left_area.width as usize {
+        let hint = [
+            Span::raw(" "),
+            Span::styled((*key).to_owned(), theme::key()),
+            Span::styled(format!(" {action}  "), theme::dim()),
+        ];
+        let width: usize = hint.iter().map(Span::width).sum();
+        if used + width > area.width as usize {
             break;
         }
         used += width;
         spans.extend(hint);
     }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), left_area);
+/// Draw `left` at the left edge of `area` and `right` at its right edge. If
+/// they do not both fit, `right` wins and `left` is cut short.
+pub fn render_left_right(frame: &mut Frame, area: Rect, left: Line, right: Line) {
+    let right_width = (right.width() as u16).min(area.width);
+    let left_area = Rect {
+        width: area.width - right_width,
+        ..area
+    };
+    let right_area = Rect {
+        x: area.x + left_area.width,
+        width: right_width,
+        ..area
+    };
+    frame.render_widget(Paragraph::new(left), left_area);
+    frame.render_widget(Paragraph::new(right), right_area);
+}
+
+/// Draw a thin horizontal rule across `area`.
+pub fn render_rule(frame: &mut Frame, area: Rect) {
     frame.render_widget(
-        Paragraph::new(Line::from(
-            global_spans.into_iter().flatten().collect::<Vec<_>>(),
-        )),
-        right_area,
+        Paragraph::new("─".repeat(area.width as usize)).style(theme::dim()),
+        area,
     );
 }
 
-/// Draw the key and mouse reference on top of whatever is in `area`.
-pub fn render_help(frame: &mut Frame, area: Rect) {
+/// Split `area` into its first `height` rows and the rest.
+pub fn split_rows(area: Rect, height: u16) -> [Rect; 2] {
+    let height = height.min(area.height);
+    [
+        Rect { height, ..area },
+        Rect {
+            y: area.y + height,
+            height: area.height - height,
+            ..area
+        },
+    ]
+}
+
+/// Split `area` into everything but its last `height` rows, and those rows.
+pub fn split_rows_from_bottom(area: Rect, height: u16) -> [Rect; 2] {
+    let height = height.min(area.height);
+    let [top, bottom] = split_rows(area, area.height - height);
+    [top, bottom]
+}
+
+/// Draw the frame of the main panel, with a bold `title` at the left of its
+/// first line and a dim `note` at the right. Returns the area for the
+/// panel's content.
+pub fn render_panel(frame: &mut Frame, area: Rect, title: &str, note: &str, active: bool) -> Rect {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(active));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    // One column of padding inside the frame.
+    let inner = Rect {
+        x: inner.x.saturating_add(1),
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    let [title_area, content] = split_rows(inner, 1);
+    let note_room = (title_area.width as usize).saturating_sub(text_width(title) + 2);
+    render_left_right(
+        frame,
+        title_area,
+        Line::styled(title.to_owned(), theme::bold()),
+        Line::styled(ellipsize_end(note, note_room), theme::dim()),
+    );
+    content
+}
+
+/// Dim everything drawn so far, to make a pop-up stand out.
+pub fn dim_everything(frame: &mut Frame) {
+    let area = frame.area();
+    let buffer = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+            cell.modifier.remove(Modifier::BOLD | Modifier::REVERSED);
+            cell.modifier.insert(Modifier::DIM);
+        }
+    }
+}
+
+/// Draw an empty pop-up of at most `width` by `height` in the middle of the
+/// dimmed screen and return the area inside its border.
+pub fn render_popup(
+    frame: &mut Frame,
+    width: u16,
+    height: u16,
+    title: &str,
+    title_style: Style,
+    border_style: Style,
+) -> Rect {
+    dim_everything(frame);
+    let popup = centered(frame.area(), width, height);
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style)
+        .title(Span::styled(format!(" {title} "), title_style));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    Rect {
+        x: inner.x.saturating_add(1),
+        width: inner.width.saturating_sub(2),
+        ..inner
+    }
+}
+
+/// Draw the key and mouse reference on top of the dimmed screen.
+pub fn render_help(frame: &mut Frame) {
     let key_width = HELP.iter().map(|(k, _)| text_width(k)).max().unwrap_or(0);
     let lines: Vec<Line> = HELP
         .iter()
         .map(|(input, action)| {
             if input.is_empty() {
-                Line::styled(
-                    *action,
-                    Style::new()
-                        .add_modifier(Modifier::BOLD)
-                        .add_modifier(Modifier::UNDERLINED),
-                )
+                Line::styled(*action, theme::accent())
             } else {
                 Line::from(vec![
                     Span::styled(
-                        format!(" {input}{} ", " ".repeat(key_width - text_width(input) + 1)),
-                        Style::new().add_modifier(Modifier::BOLD),
+                        format!("{input}{}  ", " ".repeat(key_width - text_width(input))),
+                        theme::key(),
                     ),
                     Span::raw(*action),
                 ])
@@ -210,21 +255,19 @@ pub fn render_help(frame: &mut Frame, area: Rect) {
 
     let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
     let height = lines.len() as u16 + 2;
-    let popup = centered(area, width, height);
-
-    frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .title(" Help ")
-                .title_bottom(" any key closes "),
-        ),
-        popup,
+    let inner = render_popup(
+        frame,
+        width,
+        height,
+        "Help",
+        theme::bold(),
+        theme::border(true),
     );
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// A rectangle of at most `width` by `height`, centred in `area`.
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     Rect {
@@ -235,14 +278,18 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// Style of the highlighted row in a list. Dimmer when the list is not the
-/// focused field.
-pub fn selection_style(focused: bool) -> Style {
-    if focused {
-        Style::new().add_modifier(Modifier::REVERSED)
+/// A horizontal bar `width` cells wide with `ratio` of it filled.
+pub fn bar_spans(ratio: f64, width: usize, filled: Style) -> Vec<Span<'static>> {
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
     } else {
-        Style::new().add_modifier(Modifier::UNDERLINED)
-    }
+        0.0
+    };
+    let cells = (ratio * width as f64).round() as usize;
+    vec![
+        Span::styled("█".repeat(cells), filled),
+        Span::styled("░".repeat(width - cells), theme::dim()),
+    ]
 }
 
 /// Shorten `text` to at most `max` terminal cells by dropping its beginning,
@@ -289,7 +336,15 @@ pub fn ellipsize_end(text: &str, max: usize) -> String {
     head
 }
 
-/// Format a byte count the same way on every wizard screen: decimal units
+/// Pad `text` with spaces to exactly `width` terminal cells, shortening it
+/// from the end first if it is too long.
+pub fn fit(text: &str, width: usize) -> String {
+    let text = ellipsize_end(text, width);
+    let pad = width - text_width(&text);
+    format!("{text}{}", " ".repeat(pad))
+}
+
+/// Format a byte count the same way everywhere in the wizard: decimal units
 /// with one decimal place, such as `3 B`, `41.9 MB` or `1.0 TB`.
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];
@@ -306,47 +361,18 @@ pub fn format_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// Draw a `label path  (details)` line, shortening the path to fit.
-pub fn render_summary_line(
-    frame: &mut Frame,
-    area: Rect,
-    label: &str,
-    value: Option<(String, String)>,
-) {
-    let mut spans = vec![Span::styled(
-        label.to_owned(),
-        Style::new().fg(Color::DarkGray),
-    )];
-    match value {
-        Some((path, details)) => {
-            // The path may use at least half the line; the details get the
-            // rest and are shortened first.
-            let available = (area.width as usize).saturating_sub(text_width(label));
-            let path_share = text_width(&path).min(available / 2);
-            let details_room = (available - path_share).saturating_sub(4);
-            let details = format!("  ({})", ellipsize_end(&details, details_room));
-            let room = available.saturating_sub(text_width(&details));
-            spans.push(Span::styled(
-                ellipsize_start(&path, room),
-                Style::new().add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::raw(details));
-        }
-        None => spans.push(Span::raw("none selected")),
+/// Format a number of seconds as `m:ss`, or `h:mm:ss` from an hour up.
+pub fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "–".into();
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-/// Map a mouse row to an index into a scrolled list.
-///
-/// `rows` is where the list rows are drawn, `offset` the index of the first
-/// row drawn there, and `len` the number of items in the list.
-pub fn row_at(rows: Rect, offset: usize, len: usize, column: u16, row: u16) -> Option<usize> {
-    if !rows.contains((column, row).into()) {
-        return None;
+    let total = seconds.round() as u64;
+    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
-    let index = offset + (row - rows.y) as usize;
-    (index < len).then_some(index)
 }
 
 /// Move a list selection by `delta` rows, clamped to the list.
@@ -356,6 +382,23 @@ pub fn step_selection(selected: Option<usize>, len: usize, delta: isize) -> Opti
     }
     let current = selected.unwrap_or(0) as isize;
     Some((current + delta).clamp(0, len as isize - 1) as usize)
+}
+
+/// The first index to draw so that `selected` is among `visible` rows,
+/// moving as little as possible from the current `offset`.
+pub fn scroll_offset(offset: usize, selected: Option<usize>, visible: usize, len: usize) -> usize {
+    if visible == 0 {
+        return 0;
+    }
+    let mut offset = offset.min(len.saturating_sub(visible));
+    if let Some(selected) = selected {
+        if selected < offset {
+            offset = selected;
+        } else if selected >= offset + visible {
+            offset = selected + 1 - visible;
+        }
+    }
+    offset
 }
 
 #[cfg(test)]
@@ -387,6 +430,7 @@ mod tests {
         for max in 0..30 {
             assert!(text_width(&ellipsize_start(wide, max)) <= max, "{max}");
             assert!(text_width(&ellipsize_end(wide, max)) <= max, "{max}");
+            assert_eq!(text_width(&fit(wide, max)), max, "{max}");
         }
         assert_eq!(ellipsize_end(wide, 7), "日本語…");
         assert_eq!(ellipsize_start(wide, 7), "…名.iso");
@@ -406,6 +450,15 @@ mod tests {
     }
 
     #[test]
+    fn durations_are_compact() {
+        assert_eq!(format_duration(0.0), "0:00");
+        assert_eq!(format_duration(65.4), "1:05");
+        assert_eq!(format_duration(3725.0), "1:02:05");
+        assert_eq!(format_duration(f64::INFINITY), "–");
+        assert_eq!(format_duration(f64::NAN), "–");
+    }
+
+    #[test]
     fn step_selection_clamps() {
         assert_eq!(step_selection(None, 0, 1), None);
         assert_eq!(step_selection(Some(0), 3, -1), Some(0));
@@ -414,12 +467,29 @@ mod tests {
     }
 
     #[test]
-    fn row_at_accounts_for_scroll_offset() {
-        let rows = Rect::new(2, 5, 20, 4);
-        assert_eq!(row_at(rows, 10, 100, 3, 5), Some(10));
-        assert_eq!(row_at(rows, 10, 100, 3, 8), Some(13));
-        assert_eq!(row_at(rows, 10, 12, 3, 8), None);
-        assert_eq!(row_at(rows, 0, 100, 3, 9), None);
-        assert_eq!(row_at(rows, 0, 100, 0, 5), None);
+    fn scroll_offset_keeps_the_selection_visible() {
+        assert_eq!(scroll_offset(0, Some(0), 5, 20), 0);
+        assert_eq!(scroll_offset(0, Some(7), 5, 20), 3);
+        assert_eq!(scroll_offset(10, Some(2), 5, 20), 2);
+        assert_eq!(scroll_offset(10, Some(12), 5, 20), 10);
+        // The list shrank: do not leave blank space at the bottom.
+        assert_eq!(scroll_offset(18, None, 5, 6), 1);
+        assert_eq!(scroll_offset(3, Some(1), 0, 6), 0);
+    }
+
+    #[test]
+    fn bars_fill_in_proportion_and_survive_nonsense() {
+        let width = |ratio| {
+            bar_spans(ratio, 10, Style::new())[0]
+                .content
+                .chars()
+                .count()
+        };
+        assert_eq!(width(0.0), 0);
+        assert_eq!(width(0.5), 5);
+        assert_eq!(width(1.0), 10);
+        assert_eq!(width(7.3), 10);
+        assert_eq!(width(-1.0), 0);
+        assert_eq!(width(f64::NAN), 0);
     }
 }
