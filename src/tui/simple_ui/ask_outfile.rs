@@ -6,8 +6,11 @@ use tracing::debug;
 use crate::{
     codec::compression::{AVAILABLE_FORMATS, CompressionArg, CompressionFormat},
     facade::WriteVerifyWorkflow,
-    tui::cli::BurnArgs,
-    util::device::{self, Removable, WriteTarget, enumerate_devices},
+    tui::{
+        cli::BurnArgs,
+        targets::{ONLY_REMOVABLE_HINT, SHOW_ALL_WARNING, enumerate_selectable_targets},
+    },
+    util::device::{self, WriteTarget},
 };
 
 #[tracing::instrument(skip_all)]
@@ -57,9 +60,9 @@ pub fn ask_outfile(args: &BurnArgs) -> anyhow::Result<WriteTarget> {
 
         let ans = Select::new("Select target disk", targets)
             .with_help_message(if show_all_disks {
-                "Showing all disks. Proceed with caution!"
+                SHOW_ALL_WARNING
             } else {
-                "Only displaying removable disks."
+                ONLY_REMOVABLE_HINT
             })
             .prompt()?;
 
@@ -154,11 +157,7 @@ impl fmt::Display for ListOption {
 
 #[tracing::instrument]
 fn enumerate_options(show_all_disks: bool) -> anyhow::Result<Vec<ListOption>> {
-    let mut burn_targets: Vec<WriteTarget> = enumerate_devices()
-        .filter(|d| show_all_disks || d.removable == Removable::Yes)
-        .collect();
-
-    burn_targets.sort();
+    let burn_targets = enumerate_selectable_targets(show_all_disks);
 
     let options = burn_targets.into_iter().map(ListOption::Device).chain([
         ListOption::Refresh,

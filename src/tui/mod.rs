@@ -3,6 +3,7 @@
 pub mod cli;
 mod fancy_ui;
 mod simple_ui;
+mod targets;
 mod utils;
 
 use std::{fs::File, sync::Arc};

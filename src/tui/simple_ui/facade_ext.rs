@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     facade::{
-        FlashburnFacade, EscalationMethod, OrchestratorExt, SpawnDaemonError, WVState,
+        EscalationMethod, FlashburnFacade, OrchestratorExt, SpawnDaemonError, WVState,
         WriteVerifyWorkflow, WriteVerifyWorkflowError, watch::Watch,
     },
     util::runtime::RemoteSpawn,
