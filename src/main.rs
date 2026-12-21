@@ -25,6 +25,10 @@ mod util;
 #[command(author, version, about, long_about = None, flatten_help = true)]
 #[command(propagate_version = true)]
 #[command(args_conflicts_with_subcommands = true)]
+#[command(
+    after_help = "Run flashburn without a subcommand to open the interactive wizard.\nUse \
+                  `flashburn burn` for prompts and scripting."
+)]
 pub struct Args {
     /// Image to preselect in the interactive wizard.
     ///
