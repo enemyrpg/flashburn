@@ -51,12 +51,19 @@ Print this message or the help of the given subcommand(s)
 ## Usage
 
 Run `flashburn` with no arguments to open the full-screen wizard, or
-`flashburn IMAGE` to open it with the image already chosen. The wizard lets
-you browse for an image and pick a target disk with the keyboard or the mouse.
+`flashburn IMAGE` to open it with the image already chosen. The wizard works
+with the keyboard and the mouse and takes you through five steps:
 
-> The wizard is under construction: it currently covers choosing the image and
-> the disk, and cannot start a write yet. Use `flashburn burn` to write an
-> image.
+1. **Source** – browse for the image to burn.
+2. **Target** – pick the disk. Only removable disks are listed until you ask
+   for all of them; partitions and virtual devices are never offered.
+3. **Settings** – compression, the image's expected hash, and whether to
+   become root. If a hash file such as `SHA256SUMS` or `IMAGE.sha256` sits next
+   to the image and lists it, its hash is used automatically. Otherwise you
+   type a hash or explicitly leave the field empty to skip verification.
+4. **Confirm** – a summary and the Burn button. The image is checked against
+   its hash before you get here, and Burn is never the default choice.
+5. **Progress** – the write and the verification that follows.
 
 `flashburn burn IMAGE` is the prompt-based, scriptable interface. All of its
 options are listed above.
