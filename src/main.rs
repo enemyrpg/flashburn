@@ -29,7 +29,8 @@ pub struct Args {
     /// Image to preselect in the interactive wizard.
     ///
     /// Running flashburn without a subcommand opens a full-screen wizard that
-    /// walks you through picking an image and a target disk.
+    /// walks you through picking an image, a target disk and the settings
+    /// before burning.
     #[arg(value_parser = tui::cli::parse_image_path)]
     pub image: Option<PathBuf>,
 
@@ -97,7 +98,7 @@ fn run_wizard(image: Option<PathBuf>) {
     }
 
     let fe = init_frontend();
-    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, image) {
+    if let Err(e) = tui::wizard::main(fe.runtime, fe.facade, fe.log_paths, image) {
         handle_toplevel_error(&fe.error_context, e);
     }
 }

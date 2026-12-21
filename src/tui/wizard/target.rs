@@ -14,7 +14,7 @@ use super::{
     state::{Outcome, SourceImage},
 };
 use crate::{
-    tui::targets::{ONLY_REMOVABLE_HINT, SHOW_ALL_WARNING, selectable_targets},
+    tui::targets::{ONLY_REMOVABLE_HINT, SHOW_ALL_WARNING, selectable_whole_disks},
     util::device::WriteTarget,
 };
 
@@ -40,6 +40,8 @@ pub struct TargetScreen {
     /// Every disk on the system, or [`None`] until the first enumeration has
     /// come back.
     all_disks: Option<Vec<WriteTarget>>,
+    /// Targets that are always listed, whatever the filter says.
+    pinned: Vec<WriteTarget>,
     /// The disks that are listed, given `show_all`.
     visible: Vec<WriteTarget>,
     show_all: bool,
@@ -61,6 +63,13 @@ impl TargetScreen {
             return;
         }
         self.all_disks = Some(disks);
+        self.refresh_visible();
+    }
+
+    /// Always list `targets` after the disks, regardless of the removable
+    /// filter. Used to offer a plain file as a target during development.
+    pub fn set_pinned_targets(&mut self, targets: Vec<WriteTarget>) {
+        self.pinned = targets;
         self.refresh_visible();
     }
 
@@ -91,7 +100,9 @@ impl TargetScreen {
         let previous = self.selected_disk().map(|d| d.devnode.clone());
         let old_index = self.table.selected().unwrap_or(0);
 
-        self.visible = selectable_targets(self.all_disks.iter().flatten().cloned(), self.show_all);
+        self.visible =
+            selectable_whole_disks(self.all_disks.iter().flatten().cloned(), self.show_all);
+        self.visible.extend(self.pinned.iter().cloned());
 
         let index = previous
             .and_then(|devnode| self.visible.iter().position(|d| d.devnode == devnode))

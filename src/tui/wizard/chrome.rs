@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
-use super::state::{Screen, WizardState};
+use super::state::Screen;
 
 /// Program name shown at the left of the header.
 const APP_NAME: &str = " flashburn ";
@@ -17,11 +17,16 @@ const APP_NAME: &str = " flashburn ";
 /// Separator drawn between two steps in the header.
 const STEP_SEPARATOR: &str = "›";
 
-/// Draw the header listing every step with the current one highlighted.
+/// Draw the header listing every step with `current` highlighted.
 ///
-/// Returns where each step was drawn so mouse clicks can be mapped back to a
-/// step.
-pub fn render_header(frame: &mut Frame, area: Rect, state: &WizardState) -> Vec<(Rect, Screen)> {
+/// Steps for which `can_visit` is false are dimmed. Returns where each step
+/// was drawn so mouse clicks can be mapped back to a step.
+pub fn render_header(
+    frame: &mut Frame,
+    area: Rect,
+    current: Screen,
+    can_visit: &dyn Fn(Screen) -> bool,
+) -> Vec<(Rect, Screen)> {
     let mut spans = vec![Span::styled(
         APP_NAME,
         Style::new().add_modifier(Modifier::BOLD),
@@ -38,11 +43,11 @@ pub fn render_header(frame: &mut Frame, area: Rect, state: &WizardState) -> Vec<
             x += 1;
         }
 
-        let style = if step == state.screen {
+        let style = if step == current {
             Style::new()
                 .add_modifier(Modifier::BOLD)
                 .add_modifier(Modifier::REVERSED)
-        } else if state.can_visit(step) {
+        } else if can_visit(step) {
             Style::new()
         } else {
             Style::new().fg(Color::DarkGray)
@@ -64,6 +69,18 @@ pub fn render_header(frame: &mut Frame, area: Rect, state: &WizardState) -> Vec<
     );
 
     step_areas
+}
+
+/// A push button, highlighted when it has the focus.
+pub fn button(label: &str, focused: bool) -> Span<'static> {
+    let style = if focused {
+        Style::new()
+            .add_modifier(Modifier::BOLD)
+            .add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new()
+    };
+    Span::styled(format!("[ {label} ]"), style)
 }
 
 /// Draw the footer listing the given `(key, action)` bindings.

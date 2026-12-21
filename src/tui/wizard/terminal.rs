@@ -12,7 +12,10 @@ use crossterm::{
     cursor::Show,
     event::{DisableMouseCapture, EnableMouseCapture},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    terminal::{
+        Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+        enable_raw_mode,
+    },
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
@@ -42,7 +45,16 @@ impl WizardTerminal {
         let result = (|| {
             enable_raw_mode()?;
             let mut stdout = std::io::stdout();
-            execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+            // Clear explicitly rather than rely on the alternate screen
+            // starting out blank. (`Terminal::clear` is avoided because it
+            // asks the terminal for the cursor position, which not every
+            // terminal answers.)
+            execute!(
+                stdout,
+                EnterAlternateScreen,
+                Clear(ClearType::All),
+                EnableMouseCapture
+            )?;
             Terminal::new(CrosstermBackend::new(stdout))
         })();
 

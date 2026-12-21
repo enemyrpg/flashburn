@@ -28,6 +28,43 @@ const IMAGE_EXTENSIONS: &[&str] = &["iso", "img", "raw", "bin", "dd", "wic", "us
 const SCROLL_STEP: isize = 3;
 const PAGE_STEP: isize = 10;
 
+/// File names (lowercase) that conventionally hold hashes of other files.
+const HASH_FILE_MARKERS: &[&str] = &["md5", "sha1", "sha224", "sha256", "sha384", "sha512"];
+
+/// What the browser is being used to pick. Decides which files are
+/// highlighted and how the browser describes itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseFor {
+    /// The disk image to burn.
+    Image,
+    /// A file listing the image's expected hash.
+    HashFile,
+}
+
+impl BrowseFor {
+    fn title(self) -> &'static str {
+        match self {
+            BrowseFor::Image => " Select the image to burn ",
+            BrowseFor::HashFile => " Select a hash file ",
+        }
+    }
+
+    /// Whether a file with this name is the kind of file being looked for.
+    fn highlights(self, name: &str) -> bool {
+        match self {
+            BrowseFor::Image => looks_like_image(name),
+            BrowseFor::HashFile => looks_like_hash_file(name),
+        }
+    }
+
+    fn highlight_note(self) -> &'static str {
+        match self {
+            BrowseFor::Image => "Disk images are shown in green.",
+            BrowseFor::HashFile => "Hash files are shown in green.",
+        }
+    }
+}
+
 /// What kind of thing a browser row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -35,7 +72,8 @@ pub enum EntryKind {
     Parent,
     /// A directory that can be opened.
     Dir,
-    /// A file that looks like a disk image, possibly compressed.
+    /// A file of the kind being looked for: a disk image (possibly
+    /// compressed) or, when picking a hash file, a hash file.
     Image,
     /// Any other file. It can still be picked.
     Other,
@@ -54,8 +92,9 @@ pub struct Entry {
 
 impl Entry {
     /// Text for the Type column.
-    fn type_label(&self) -> String {
+    fn type_label(&self, purpose: BrowseFor) -> String {
         match self.kind {
+            EntryKind::Image if purpose == BrowseFor::HashFile => "hash file".into(),
             EntryKind::Parent | EntryKind::Dir => "directory".into(),
             EntryKind::Other => String::new(),
             EntryKind::Image => match CompressionFormat::detect_from_path(&self.name) {
@@ -78,6 +117,7 @@ pub enum SourceFocus {
 /// State of the Source step.
 #[derive(Debug)]
 pub struct SourceScreen {
+    purpose: BrowseFor,
     cwd: PathBuf,
     /// Everything in `cwd`, directories first.
     entries: Vec<Entry>,
@@ -107,7 +147,14 @@ pub fn looks_like_image(name: &str) -> bool {
 
 /// Read `dir` into browser rows: `..` first, then directories, then files,
 /// each group sorted case-insensitively.
-fn read_entries(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
+/// Whether a file name looks like a list of hashes, such as `SHA256SUMS` or
+/// `image.iso.sha256`.
+pub fn looks_like_hash_file(name: &str) -> bool {
+    let name = name.to_lowercase();
+    HASH_FILE_MARKERS.iter().any(|m| name.contains(m))
+}
+
+fn read_entries(dir: &Path, show_hidden: bool, purpose: BrowseFor) -> std::io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
 
     for dirent in std::fs::read_dir(dir)? {
@@ -122,7 +169,7 @@ fn read_entries(dir: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         let kind = if is_dir {
             EntryKind::Dir
-        } else if looks_like_image(&name) {
+        } else if purpose.highlights(&name) {
             EntryKind::Image
         } else {
             EntryKind::Other
@@ -156,7 +203,16 @@ impl SourceScreen {
     /// If `dir` cannot be read the browser falls back to `/` and shows the
     /// error.
     pub fn new(dir: PathBuf) -> Self {
+        Self::browsing_for(BrowseFor::Image, dir)
+    }
+
+    /// Open a browser in `dir` for picking the given kind of file.
+    ///
+    /// When picking something other than the image, Esc on the list is left
+    /// to the caller (to close the browser) instead of going up a directory.
+    pub fn browsing_for(purpose: BrowseFor, dir: PathBuf) -> Self {
         let mut screen = Self {
+            purpose,
             cwd: PathBuf::from("/"),
             entries: Vec::new(),
             visible: Vec::new(),
@@ -222,7 +278,7 @@ impl SourceScreen {
     /// shown. Returns whether the directory was opened.
     fn open_dir(&mut self, dir: &Path) -> bool {
         let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
-        match read_entries(&dir, self.show_hidden) {
+        match read_entries(&dir, self.show_hidden, self.purpose) {
             Ok(entries) => {
                 self.cwd = dir;
                 self.entries = entries;
@@ -357,6 +413,9 @@ impl SourceScreen {
             KeyCode::Enter => return self.activate(),
             KeyCode::Esc | KeyCode::Backspace => {
                 if self.input.is_empty() {
+                    if key.code == KeyCode::Esc && self.purpose != BrowseFor::Image {
+                        return Outcome::Ignored;
+                    }
                     self.go_up();
                 } else {
                     self.input.clear();
@@ -449,20 +508,26 @@ impl SourceScreen {
     /// Key bindings that currently do something, for the footer.
     pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
         match self.focus {
-            SourceFocus::List => vec![
-                ("↑↓", "move"),
-                ("Enter", "open/select"),
-                ("Bksp", "up"),
-                ("/", "path/filter"),
-                (".", "hidden"),
-            ],
+            SourceFocus::List => {
+                let mut hints = vec![
+                    ("↑↓", "move"),
+                    ("Enter", "open/select"),
+                    ("Bksp", "up"),
+                    ("/", "path/filter"),
+                    (".", "hidden"),
+                ];
+                if self.purpose != BrowseFor::Image {
+                    hints.push(("Esc", "cancel"));
+                }
+                hints
+            }
             SourceFocus::Input => vec![("Enter", "apply"), ("Esc", "cancel"), ("↑↓", "move")],
         }
     }
 
     /// Draw the file browser into `area`.
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::bordered().title(" Select the image to burn ");
+        let block = Block::bordered().title(self.purpose.title());
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
@@ -506,7 +571,7 @@ impl SourceScreen {
             Row::new([
                 Cell::from(name),
                 Cell::from(Line::from(size).right_aligned()),
-                Cell::from(entry.type_label()),
+                Cell::from(entry.type_label(self.purpose)),
             ])
             .style(style)
         });
@@ -584,8 +649,9 @@ impl SourceScreen {
                 .count();
             Line::styled(
                 format!(
-                    "{files} item{}. Disk images are shown in green.",
-                    if files == 1 { "" } else { "s" }
+                    "{files} item{}. {}",
+                    if files == 1 { "" } else { "s" },
+                    self.purpose.highlight_note()
                 ),
                 Style::new().fg(Color::DarkGray),
             )

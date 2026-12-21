@@ -2,26 +2,40 @@
 //! subcommand.
 //!
 //! The wizard walks through a fixed list of steps ([`state::Screen`]). All of
-//! its state lives in one [`WizardState`]; each screen is a render function from
-//! that state to widgets plus an input handler, which keeps every screen
-//! testable against ratatui's `TestBackend`.
+//! its state lives in one [`WizardState`]; each screen is a render function
+//! from that state to widgets plus an input handler, which keeps every screen
+//! testable against ratatui's `TestBackend`. Anything that touches the outside
+//! world (disks, hashing) goes through a [`WizardBackend`].
 //!
-//! So far only the Source and Target steps exist. The wizard cannot start a
-//! write yet.
+//! When the user confirms, the wizard hands over to the same start-or-escalate
+//! path and progress view that the `burn` subcommand uses.
 
 use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
 use futures::{Stream, StreamExt as _, stream};
 use ratatui::{Terminal, prelude::Backend};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use self::{state::WizardState, terminal::WizardTerminal};
+use self::{
+    state::{BurnPlan, Command, HEADER_HEIGHT, HashUpdate, Screen, WizardState},
+    terminal::WizardTerminal,
+};
 use crate::{
-    facade::FlashburnFacade,
+    facade::{
+        DiskList, FlashburnFacade,
+        watch::Watch,
+        workflow::{
+            WorkflowState as _,
+            hash::{HashWorkflow, HashingState},
+        },
+    },
+    logging::LogPaths,
+    tui::{fancy_ui, hashing::start_hashing, simple_ui, utils::TUICapture},
     util::{device::WriteTarget, runtime::RemoteSpawn},
 };
 
 mod chrome;
+mod confirm;
 mod settings;
 mod source;
 mod state;
@@ -31,8 +45,12 @@ mod terminal;
 mod tests;
 
 /// How often the wizard wakes up without input, to pick up changes to the
-/// list of disks.
+/// list of disks and to the hash computation.
 const TICK_PERIOD: Duration = Duration::from_millis(250);
+
+/// Debug builds only: path of a plain file to offer as a target, so the whole
+/// flow can be exercised without touching a real disk.
+const DEV_FILE_TARGET_VAR: &str = "FLASHBURN_DEV_FILE_TARGET";
 
 /// Something the wizard's event loop reacts to.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +63,90 @@ pub enum WizardEvent {
     TermError(String),
 }
 
-/// Run the wizard on the real terminal until the user quits.
+/// The wizard's window on the rest of the program.
+///
+/// The event loop polls it before every draw. Tests substitute a scripted
+/// implementation.
+pub trait WizardBackend {
+    /// The disks currently attached, or [`None`] while the first enumeration
+    /// is still running.
+    fn poll_disks(&mut self) -> Option<Vec<WriteTarget>>;
+
+    /// Start computing a hash, replacing any computation already running.
+    fn start_hash(&mut self, workflow: HashWorkflow);
+
+    /// News about the running hash computation, if there is one. After
+    /// reporting [`HashUpdate::Finished`] the computation is forgotten.
+    fn poll_hash(&mut self) -> Option<HashUpdate>;
+
+    /// Forget the running hash computation.
+    fn cancel_hash(&mut self);
+}
+
+/// Why the wizard's event loop ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoopExit {
+    /// The user quit, or input ran dry.
+    Quit,
+    /// The user pressed Burn; writing should start with this plan.
+    Burn(BurnPlan),
+}
+
+/// [`WizardBackend`] backed by the facade.
+struct FacadeBackend<'a, R, F> {
+    runtime: &'a R,
+    facade: Arc<F>,
+    disks: Watch<DiskList>,
+    /// The running hash computation, or the error that kept it from starting.
+    hash: Option<Result<Watch<HashingState>, String>>,
+}
+
+impl<R: RemoteSpawn, F: FlashburnFacade> WizardBackend for FacadeBackend<'_, R, F> {
+    fn poll_disks(&mut self) -> Option<Vec<WriteTarget>> {
+        let list = self.disks.borrow();
+        (!list.loading()).then(|| list.disks().to_vec())
+    }
+
+    fn start_hash(&mut self, workflow: HashWorkflow) {
+        self.hash = Some(
+            start_hashing(self.runtime, self.facade.clone(), workflow).map_err(|e| e.to_string()),
+        );
+    }
+
+    fn poll_hash(&mut self) -> Option<HashUpdate> {
+        let update = match self.hash.as_ref()? {
+            Err(message) => HashUpdate::Finished(Err(message.clone())),
+            Ok(watch) => {
+                let state = watch.borrow();
+                match state.result() {
+                    Some(result) => HashUpdate::Finished(
+                        result
+                            .as_ref()
+                            .map(|digest| digest.to_vec())
+                            .map_err(|e| e.to_string()),
+                    ),
+                    None => HashUpdate::Progress {
+                        done: state.read_bytes_history().last_datapoint().1,
+                        total: state.file_size_bytes(),
+                    },
+                }
+            }
+        };
+        if matches!(update, HashUpdate::Finished(_)) {
+            self.hash = None;
+        }
+        Some(update)
+    }
+
+    fn cancel_hash(&mut self) {
+        // The hashing threads cannot be interrupted; they run to the end of
+        // the file in the background and their result is dropped.
+        self.hash = None;
+    }
+}
+
+/// Run the wizard on the real terminal until the user quits or a write they
+/// started has finished.
 ///
 /// `image`, if given, is preselected as the source and the wizard opens on
 /// the Target step.
@@ -53,42 +154,132 @@ pub enum WizardEvent {
 pub fn main(
     runtime: impl RemoteSpawn,
     facade: Arc<impl FlashburnFacade>,
+    log_paths: Arc<LogPaths>,
     image: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let mut state = match image {
         Some(image) => WizardState::with_source(&image)?,
         None => WizardState::new(std::env::current_dir().unwrap_or_else(|_| "/".into())),
     };
+    state.target.set_pinned_targets(dev_file_targets());
 
-    let disks = runtime
-        .spawn(move || async move { facade.watch_disks() })
-        .blocking_recv()?;
+    let disks = {
+        let facade = facade.clone();
+        runtime
+            .spawn(move || async move { facade.watch_disks() })
+            .blocking_recv()?
+    };
+    let mut backend = FacadeBackend {
+        runtime: &runtime,
+        facade: facade.clone(),
+        disks,
+        hash: None,
+    };
 
-    // Aggregate terminal input and ticks on the async thread, and consume
-    // them synchronously here.
-    let (tx, mut rx) = mpsc::channel(128);
-    let terminal_events = crossterm::event::EventStream::new();
-    runtime.spawn(move || async move {
-        let mut events = pin!(create_event_stream(terminal_events));
-        while let Some(ev) = events.next().await {
-            if tx.send(ev).await.is_err() {
-                return;
+    loop {
+        let plan = {
+            let (mut events, events_stopped) = spawn_event_task(&runtime);
+            let mut tui = WizardTerminal::enter()?;
+            let exit = run_loop(
+                tui.terminal(),
+                &mut state,
+                std::iter::from_fn(|| events.blocking_recv()),
+                &mut backend,
+            );
+
+            // Give the terminal back and stop reading from it before anything
+            // else (a sudo prompt, the progress view) wants its input.
+            drop(tui);
+            drop(events);
+            events_stopped.blocking_recv().ok();
+
+            match exit? {
+                LoopExit::Quit => return Ok(()),
+                LoopExit::Burn(plan) => plan,
+            }
+        };
+
+        // Same path as the `burn` subcommand from here on. This runs on the
+        // normal screen because escalating may prompt for a password.
+        tracing::info!(?plan, "wizard confirmed, starting write");
+        let child_state = match simple_ui::try_start_write_or_escalate(
+            facade.clone(),
+            &runtime,
+            &plan.workflow,
+            plan.root,
+            true,
+        ) {
+            Ok(child_state) => child_state,
+            Err(e) => {
+                tracing::warn!("could not start writing: {e}");
+                state.report_start_failure(e.to_string());
+                continue;
+            }
+        };
+
+        let mut tui = TUICapture::new()?;
+        // The progress view draws only what differs from a blank screen, so
+        // make sure the screen is blank.
+        crossterm::execute!(
+            std::io::stdout(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+        )?;
+        fancy_ui::run(
+            &runtime,
+            fancy_ui::Params {
+                terminal: tui.terminal(),
+                begin: &plan.workflow,
+                child_state,
+                terminal_events: crossterm::event::EventStream::new(),
+                log_paths: &log_paths,
+                header: Some((HEADER_HEIGHT, &|frame, area| {
+                    // Nothing can be revisited once the write has started.
+                    chrome::render_header(frame, area, Screen::Progress, &|_| false);
+                })),
+            },
+        );
+        return Ok(());
+    }
+}
+
+/// In debug builds, the plain file named by [`DEV_FILE_TARGET_VAR`] as an
+/// extra target. Always empty in release builds.
+fn dev_file_targets() -> Vec<WriteTarget> {
+    if !cfg!(debug_assertions) {
+        return Vec::new();
+    }
+    std::env::var_os(DEV_FILE_TARGET_VAR)
+        .map(PathBuf::from)
+        // Never let this point the wizard at a device node.
+        .filter(|path| path.is_file())
+        .and_then(|path| WriteTarget::try_from(path.as_path()).ok())
+        .into_iter()
+        .collect()
+}
+
+/// Start forwarding terminal input and ticks from the async thread.
+///
+/// Dropping the returned receiver stops the task; the second receiver
+/// resolves once the task has let go of the terminal's input.
+fn spawn_event_task(
+    runtime: &impl RemoteSpawn,
+) -> (mpsc::Receiver<WizardEvent>, oneshot::Receiver<()>) {
+    let (tx, rx) = mpsc::channel(128);
+    let stopped = runtime.spawn(move || async move {
+        let mut events = pin!(create_event_stream(crossterm::event::EventStream::new()));
+        loop {
+            tokio::select! {
+                _ = tx.closed() => break,
+                event = events.next() => {
+                    let Some(event) = event else { break };
+                    if tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
-
-    let mut tui = WizardTerminal::enter()?;
-    run_loop(
-        tui.terminal(),
-        &mut state,
-        std::iter::from_fn(move || rx.blocking_recv()),
-        || {
-            let list = disks.borrow();
-            (!list.loading()).then(|| list.disks().to_vec())
-        },
-    )?;
-
-    Ok(())
+    (rx, stopped)
 }
 
 /// Merge terminal input with a steady tick into one [`WizardEvent`] stream.
@@ -108,31 +299,39 @@ fn create_event_stream(
     stream::select(terminal_events, ticks)
 }
 
-/// The wizard's event loop: apply each event to `state`, then redraw.
+/// The wizard's event loop: apply each event to `state`, carry out what the
+/// state asks of the `backend`, feed the backend's news back in, and redraw.
 ///
-/// `poll_disks` is asked for the current list of disks before every draw and
-/// returns [`None`] while the list is still loading. The loop ends when the
-/// user quits, when `events` runs dry, or with an error if the terminal can
-/// no longer be read or drawn to.
+/// Ends when the user quits or presses Burn, when `events` runs dry, or with
+/// an error if the terminal can no longer be read or drawn to.
 pub fn run_loop<B>(
     terminal: &mut Terminal<B>,
     state: &mut WizardState,
     events: impl IntoIterator<Item = WizardEvent>,
-    mut poll_disks: impl FnMut() -> Option<Vec<WriteTarget>>,
-) -> anyhow::Result<()>
+    backend: &mut impl WizardBackend,
+) -> anyhow::Result<LoopExit>
 where
     B: Backend,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let mut refresh_and_draw = |state: &mut WizardState| -> anyhow::Result<()> {
-        if let Some(disks) = poll_disks() {
+    let mut sync_and_draw = |state: &mut WizardState| -> anyhow::Result<()> {
+        for command in state.take_commands() {
+            match command {
+                Command::StartHash(workflow) => backend.start_hash(workflow),
+                Command::CancelHash => backend.cancel_hash(),
+            }
+        }
+        if let Some(disks) = backend.poll_disks() {
             state.target.set_disks(disks);
+        }
+        if let Some(update) = backend.poll_hash() {
+            state.handle_hash_update(update);
         }
         terminal.draw(|frame| state.render(frame))?;
         Ok(())
     };
 
-    refresh_and_draw(state)?;
+    sync_and_draw(state)?;
 
     for event in events {
         match event {
@@ -147,8 +346,11 @@ where
         if state.should_quit() {
             break;
         }
-        refresh_and_draw(state)?;
+        if let Some(plan) = state.take_burn() {
+            return Ok(LoopExit::Burn(plan));
+        }
+        sync_and_draw(state)?;
     }
 
-    Ok(())
+    Ok(LoopExit::Quit)
 }

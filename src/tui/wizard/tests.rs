@@ -2,6 +2,7 @@
 //! [`TestBackend`].
 
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
@@ -12,16 +13,22 @@ use crossterm::event::{
 };
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 
+use sha2::Digest as _;
+
 use super::{
-    WizardEvent, run_loop,
-    settings::PLACEHOLDER_TITLE,
-    source::{EntryKind, SourceFocus, looks_like_image},
-    state::{Screen, WizardState},
+    LoopExit, WizardBackend, WizardEvent,
+    confirm::{ConfirmFocus, ERASE_WARNING},
+    run_loop,
+    settings::Field,
+    source::{EntryKind, SourceFocus, looks_like_hash_file, looks_like_image},
+    state::{Command, HashStatus, HashUpdate, Screen, Verification, WizardState},
     target::TargetFocus,
 };
 use crate::{
-    tui::targets::tests::fake_disk,
-    util::device::{Removable, WriteTarget},
+    codec::{compression::CompressionFormat, hash::HashAlg},
+    facade::workflow::hash::HashWorkflow,
+    tui::{cli::UseSudo, targets::tests::fake_disk},
+    util::device::{Removable, Type, WriteTarget},
 };
 
 const WIDTH: u16 = 80;
@@ -575,7 +582,7 @@ fn target_tab_and_space_drive_the_checkbox() {
 }
 
 #[test]
-fn target_enter_leads_to_settings_placeholder_which_cannot_proceed() {
+fn target_enter_leads_to_settings_and_back_keys_return() {
     let dir = TempDir::populated();
     let mut state = on_target(&dir);
 
@@ -584,27 +591,48 @@ fn target_enter_leads_to_settings_placeholder_which_cannot_proceed() {
     assert_eq!(state.chosen_target.as_ref().unwrap().name, "sdc");
 
     let text = screen_text(&mut state);
-    assert!(text.contains(PLACEHOLDER_TITLE.trim()), "{text}");
-    assert!(text.contains("PLACEHOLDER"));
-    assert!(text.contains("/dev/sdc") && text.contains("debian.iso"));
-
-    // Nothing leads past the placeholder.
-    for code in [
-        KeyCode::Enter,
-        KeyCode::Char(' '),
-        KeyCode::Tab,
-        KeyCode::Right,
-    ] {
-        state.handle_event(key(code));
-        assert_eq!(state.screen, Screen::Settings);
-    }
+    assert!(
+        text.contains("/dev/sdc") && text.contains("debian.iso"),
+        "{text}"
+    );
     assert!(!state.can_visit(Screen::Confirm));
     assert!(!state.can_visit(Screen::Progress));
 
-    state.handle_event(key(KeyCode::Backspace));
+    state.handle_event(key(KeyCode::Esc));
     assert_eq!(state.screen, Screen::Target);
     state.handle_event(key(KeyCode::Esc));
     assert_eq!(state.screen, Screen::Source);
+}
+
+#[test]
+fn target_lists_whole_disks_only_plus_pinned_targets() {
+    let dir = TempDir::populated();
+    let mut state = WizardState::with_source(&dir.path().join("debian.iso")).unwrap();
+
+    let mut partition = fake_disk("sdb1", "Cruzer Blade", 16, Removable::Unknown);
+    partition.target_type = Type::Partition;
+    let mut all = disks();
+    all.extend([
+        partition,
+        fake_disk("zram0", "", 8, Removable::No),
+        fake_disk("loop0", "", 1, Removable::No),
+    ]);
+    state.target.set_disks(all);
+    state.handle_event(key(KeyCode::Char('a')));
+
+    let listed: Vec<&str> = state
+        .target
+        .visible_disks()
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(listed, ["nvme0n1", "sdb", "sdc"]);
+
+    let file = WriteTarget::try_from(dir.path().join("notes.txt").as_path()).unwrap();
+    state.target.set_pinned_targets(vec![file.clone()]);
+    state.handle_event(key(KeyCode::Char('a')));
+    assert_eq!(state.target.visible_disks().last(), Some(&file));
+    assert_eq!(state.target.visible_disks().len(), 3);
 }
 
 #[test]
@@ -689,8 +717,11 @@ fn q_quits_from_every_screen() {
     state.handle_event(key(KeyCode::Char('q')));
     assert!(state.should_quit());
 
+    // On Settings the Hash field has the focus, where `q` is text.
     let mut state = on_target(&dir);
     press(&mut state, &[KeyCode::Enter, KeyCode::Char('q')]);
+    assert!(!state.should_quit());
+    press(&mut state, &[KeyCode::Tab, KeyCode::Char('q')]);
     assert!(state.should_quit());
 }
 
@@ -710,35 +741,795 @@ fn tiny_terminal_shows_a_message_instead_of_panicking() {
     assert!(screen_lines(&terminal)[0].contains("Terminal too small."));
 }
 
+// --------------------------------------------------------- Scripted backend
+
+/// A [`WizardBackend`] whose answers are scripted by the test.
+#[derive(Default)]
+struct FakeBackend {
+    disks: Option<Vec<WriteTarget>>,
+    /// Updates handed out, one per poll, while a hash is running.
+    hash_updates: VecDeque<HashUpdate>,
+    hash_running: bool,
+    started: Vec<HashWorkflow>,
+    cancelled: usize,
+}
+
+impl WizardBackend for FakeBackend {
+    fn poll_disks(&mut self) -> Option<Vec<WriteTarget>> {
+        self.disks.clone()
+    }
+
+    fn start_hash(&mut self, workflow: HashWorkflow) {
+        self.started.push(workflow);
+        self.hash_running = true;
+    }
+
+    fn poll_hash(&mut self) -> Option<HashUpdate> {
+        if !self.hash_running {
+            return None;
+        }
+        let update = self.hash_updates.pop_front()?;
+        if matches!(update, HashUpdate::Finished(_)) {
+            self.hash_running = false;
+        }
+        Some(update)
+    }
+
+    fn cancel_hash(&mut self) {
+        self.cancelled += 1;
+        self.hash_running = false;
+    }
+}
+
+fn sha256(data: &[u8]) -> Vec<u8> {
+    sha2::Sha256::digest(data).to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    base16::encode_lower(bytes)
+}
+
+/// Write a `SHA256SUMS` listing `image` (whose contents are `data`) next to
+/// it, the way distributions publish them.
+fn write_sums_file(dir: &TempDir, file_name: &str, image: &str, data: &[u8]) {
+    fs::write(
+        dir.path().join(file_name),
+        format!(
+            "{}  some-other.iso\n{}  {image}\n",
+            hex(&sha256(b"other")),
+            hex(&sha256(data))
+        ),
+    )
+    .unwrap();
+}
+
+/// A wizard on the Settings step for `image`, with `/dev/sdb` as the target.
+fn on_settings(dir: &TempDir, image: &str) -> WizardState {
+    let mut state = WizardState::with_source(&dir.path().join(image)).unwrap();
+    state.target.set_disks(disks());
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.screen, Screen::Settings);
+    state
+}
+
+/// Move the focus to `field` with Tab.
+fn focus_field(state: &mut WizardState, field: Field) {
+    for _ in 0..10 {
+        if state.settings.focus() == field {
+            return;
+        }
+        state.handle_event(key(KeyCode::Tab));
+    }
+    panic!("{field:?} is not on the form");
+}
+
+fn press_next(state: &mut WizardState) {
+    focus_field(state, Field::Next);
+    state.handle_event(key(KeyCode::Enter));
+}
+
+/// A wizard on the Confirm step for `debian.iso`, verification skipped.
+fn on_confirm(dir: &TempDir) -> WizardState {
+    let mut state = on_settings(dir, "debian.iso");
+    state.handle_event(key(KeyCode::Enter)); // empty hash: skip
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Confirm);
+    state
+}
+
+// -------------------------------------------------------------- Settings ---
+
 #[test]
-fn event_loop_draws_polls_disks_and_stops_on_quit() {
+fn hash_file_name_detection() {
+    for name in ["SHA256SUMS", "sha256sum.txt", "image.iso.sha512", "MD5SUMS"] {
+        assert!(looks_like_hash_file(name), "{name}");
+    }
+    for name in ["image.iso", "notes.txt"] {
+        assert!(!looks_like_hash_file(name), "{name}");
+    }
+}
+
+#[test]
+fn settings_uses_hash_file_found_next_to_the_image() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = on_settings(&dir, "debian.iso");
+
+    let found = state.settings.hash_file().expect("hash file is discovered");
+    assert_eq!(found.file_name, "SHA256SUMS");
+    assert_eq!(found.expected_hash, sha256(b"iso"));
+    // Nothing needs deciding, so the focus starts at the top of the form.
+    assert_eq!(state.settings.focus(), Field::Compression);
+
+    let text = screen_text(&mut state);
+    assert!(text.contains(" Settings "), "{text}");
+    assert!(text.contains(&hex(&sha256(b"iso"))), "{text}");
+    assert!(text.contains("SHA-256 hash found in SHA256SUMS"), "{text}");
+    assert!(text.contains("Hash file   SHA256SUMS"), "{text}");
+    assert!(text.contains("auto (detected: not compressed)"), "{text}");
+    assert!(text.contains("Become root ‹ ask if needed ›"), "{text}");
+    assert!(text.contains("[ Back ]  [ Next ]"), "{text}");
+    assert!(text.contains("Target: /dev/sdb"), "{text}");
+    // An uncompressed image has nothing to choose under "Hash is of".
+    assert!(!text.contains("Hash is of"), "{text}");
+}
+
+#[test]
+fn settings_finds_per_image_hash_file_too() {
+    let dir = TempDir::populated();
+    fs::write(
+        dir.path().join("debian.iso.sha256"),
+        format!("{}  debian.iso\n", hex(&sha256(b"iso"))),
+    )
+    .unwrap();
+    let state = on_settings(&dir, "debian.iso");
+    assert_eq!(
+        state.settings.hash_file().unwrap().file_name,
+        "debian.iso.sha256"
+    );
+}
+
+#[test]
+fn settings_without_hash_file_requires_an_explicit_choice() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+
+    assert!(state.settings.hash_file().is_none());
+    assert_eq!(state.settings.focus(), Field::Hash);
+    let text = screen_text(&mut state);
+    assert!(text.contains("leave empty to skip verification"), "{text}");
+    assert!(
+        text.contains("No hash file found next to the image."),
+        "{text}"
+    );
+
+    // Next without having decided is refused and points back at the field.
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(state.settings.focus(), Field::Hash);
+    assert!(screen_text(&mut state).contains("press Enter on the empty Hash field"));
+
+    // Enter on the empty field is the explicit "skip".
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.settings.focus(), Field::HashFile);
+    assert!(screen_text(&mut state).contains("The image will not be verified before writing."));
+
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Confirm);
+    assert_eq!(state.hash_status, Some(HashStatus::Skipped));
+    assert!(
+        state.take_commands().is_empty(),
+        "nothing is hashed when skipping"
+    );
+    assert!(screen_text(&mut state).contains("not verified (skipped)"));
+}
+
+#[test]
+fn settings_typed_hash_is_validated_inline() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+
+    // Every printable key is text here, including `q`.
+    type_text(&mut state, "q!");
+    assert!(!state.should_quit());
+    assert!(!state.key_hints().contains(&("q", "quit")));
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("not a hash algorithm, SRI-style hash"),
+        "{text}"
+    );
+
+    // An invalid hash holds the focus and blocks Next.
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.settings.focus(), Field::Hash);
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(state.settings.focus(), Field::Hash);
+    assert!(screen_text(&mut state).contains("Fix or clear the hash before continuing."));
+
+    // A digest of the wrong length for the named algorithm says so.
+    press(&mut state, &[KeyCode::Backspace, KeyCode::Backspace]);
+    type_text(&mut state, "sha256-abcd");
+    assert!(screen_text(&mut state).contains("expected a digest of length 32, but got length 2"));
+
+    state.handle_event(key(KeyCode::Delete));
+    type_text(&mut state, &hex(&sha256(b"iso")));
+    let text = screen_text(&mut state);
+    assert!(text.contains("SHA-256 hash"), "{text}");
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.settings.focus(), Field::HashFile);
+}
+
+#[test]
+fn settings_compression_choice_controls_hash_of_field() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "raspios.img.xz");
+
+    assert_eq!(
+        state.settings.effective_compression(),
+        CompressionFormat::Xz
+    );
+    let text = screen_text(&mut state);
+    assert!(text.contains("auto (detected: xz/LZMA)"), "{text}");
+    assert!(
+        text.contains("Hash is of  ‹ the compressed file ›"),
+        "{text}"
+    );
+
+    focus_field(&mut state, Field::HashOf);
+    state.handle_event(key(KeyCode::Right));
+    assert!(screen_text(&mut state).contains("‹ the decompressed contents ›"));
+
+    // auto -> none: the image is treated as uncompressed, so the field goes.
+    focus_field(&mut state, Field::Compression);
+    state.handle_event(key(KeyCode::Right));
+    assert_eq!(
+        state.settings.effective_compression(),
+        CompressionFormat::Identity
+    );
+    let text = screen_text(&mut state);
+    assert!(text.contains("Compression ‹ none ›"), "{text}");
+    assert!(!text.contains("Hash is of"), "{text}");
+
+    // Left from "none" returns to auto; Left again wraps to the last format.
+    state.handle_event(key(KeyCode::Left));
+    assert_eq!(
+        state.settings.effective_compression(),
+        CompressionFormat::Xz
+    );
+    state.handle_event(key(KeyCode::Left));
+    assert_eq!(
+        state.settings.effective_compression(),
+        CompressionFormat::Zst
+    );
+}
+
+#[test]
+fn settings_root_choice_cycles_and_is_kept_across_images() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+
+    focus_field(&mut state, Field::Root);
+    assert_eq!(state.settings.root(), UseSudo::Ask);
+    state.handle_event(key(KeyCode::Char(' ')));
+    assert_eq!(state.settings.root(), UseSudo::Always);
+    state.handle_event(key(KeyCode::Right));
+    assert_eq!(state.settings.root(), UseSudo::Never);
+    assert!(screen_text(&mut state).contains("Become root ‹ never ›"));
+    state.handle_event(key(KeyCode::Left));
+    assert_eq!(state.settings.root(), UseSudo::Always);
+}
+
+#[test]
+fn settings_are_kept_for_the_same_image_and_reset_for_another() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+    type_text(&mut state, "abc");
+
+    // Back to Target and forward again: what was typed is still there.
+    press(&mut state, &[KeyCode::Esc, KeyCode::Enter]);
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(screen_text(&mut state).contains("Hash        abc"));
+
+    // Pick a different image: the form starts over.
+    state.handle_event(key(KeyCode::Esc));
+    state.handle_event(key(KeyCode::Esc));
+    assert_eq!(state.screen, Screen::Source);
+    state.source.select_by_name(Some("raspios.img.xz".as_ref()));
+    press(&mut state, &[KeyCode::Enter, KeyCode::Enter]);
+    assert_eq!(state.screen, Screen::Settings);
+    let text = screen_text(&mut state);
+    assert!(!text.contains("Hash        abc"), "{text}");
+    assert!(text.contains("leave empty to skip verification"), "{text}");
+}
+
+#[test]
+fn settings_hash_file_can_be_picked_with_the_browser() {
+    let dir = TempDir::populated();
+    fs::create_dir(dir.path().join("sums")).unwrap();
+    fs::write(
+        dir.path().join("sums/release.sha256"),
+        format!("{}  debian.iso\n", hex(&sha256(b"iso"))),
+    )
+    .unwrap();
+    let mut state = on_settings(&dir, "debian.iso");
+
+    focus_field(&mut state, Field::HashFile);
+    state.handle_event(key(KeyCode::Enter));
+    let text = screen_text(&mut state);
+    assert!(text.contains(" Select a hash file "), "{text}");
+    assert!(text.contains("Hash files are shown in green."), "{text}");
+
+    // `q` does not quit from inside the browser, and Esc only closes it.
+    state.handle_event(key(KeyCode::Char('q')));
+    assert!(!state.should_quit());
+    state.handle_event(key(KeyCode::Esc));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(screen_text(&mut state).contains(" Settings "));
+
+    // A file that does not list the image is rejected with a message.
+    state.handle_event(key(KeyCode::Enter));
+    state.handle_event(key(KeyCode::Char('/')));
+    type_text(&mut state, "notes.txt");
+    press(&mut state, &[KeyCode::Enter, KeyCode::Enter]);
+    assert!(state.settings.hash_file().is_none());
+    assert!(screen_text(&mut state).contains("has no hash for debian.iso."));
+
+    // One that does is used.
+    state.handle_event(key(KeyCode::Enter));
+    state.handle_event(key(KeyCode::Char('/')));
+    type_text(&mut state, "sums/release.sha256");
+    state.handle_event(key(KeyCode::Enter));
+    let found = state
+        .settings
+        .hash_file()
+        .expect("picked hash file is used");
+    assert_eq!(found.file_name, "release.sha256");
+    assert!(screen_text(&mut state).contains("SHA-256 hash found in release.sha256"));
+
+    // Delete on the field forgets it again.
+    state.handle_event(key(KeyCode::Delete));
+    assert!(state.settings.hash_file().is_none());
+}
+
+#[test]
+fn settings_mouse_focuses_cycles_and_presses_buttons() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+
+    let row = row_of(&mut state, "Become root");
+    state.handle_event(click(20, row));
+    assert_eq!(state.settings.focus(), Field::Root);
+    assert_eq!(state.settings.root(), UseSudo::Always);
+
+    let row = row_of(&mut state, "leave empty to skip");
+    state.handle_event(click(20, row));
+    assert_eq!(state.settings.focus(), Field::Hash);
+
+    // Next is refused until the hash question is settled, also by mouse.
+    let row = row_of(&mut state, "[ Next ]");
+    let next_x = column_of(&mut state, row, "[ Next ]") + 2;
+    let back_x = column_of(&mut state, row, "[ Back ]") + 2;
+    state.handle_event(click(next_x, row));
+    assert_eq!(state.screen, Screen::Settings);
+    state.handle_event(key(KeyCode::Enter));
+    let row = row_of(&mut state, "[ Next ]");
+    state.handle_event(click(next_x, row));
+    assert_eq!(state.screen, Screen::Confirm);
+
+    let mut state = on_settings(&dir, "debian.iso");
+    let row = row_of(&mut state, "[ Back ]");
+    state.handle_event(click(back_x, row));
+    assert_eq!(state.screen, Screen::Target);
+}
+
+// ----------------------------------------------------------- Verification ---
+
+#[test]
+fn matching_hash_is_verified_before_confirm_and_not_recomputed() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = on_settings(&dir, "debian.iso");
+
+    press_next(&mut state);
+    // Not on Confirm yet: the image is being hashed first.
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(
+        state.take_commands(),
+        [Command::StartHash(HashWorkflow {
+            file: dir.path().join("debian.iso"),
+            alg: HashAlg::Sha256,
+            compression: CompressionFormat::Identity,
+        })]
+    );
+    assert!(matches!(
+        state.verification,
+        Some(Verification::Running { .. })
+    ));
+
+    state.handle_hash_update(HashUpdate::Progress { done: 2, total: 3 });
+    let text = screen_text(&mut state);
+    assert!(text.contains(" Verifying the image "), "{text}");
+    assert!(
+        text.contains("Computing the SHA-256 hash of the image: 2 B of 3 B"),
+        "{text}"
+    );
+    assert!(text.contains("Esc cancel"), "{text}");
+
+    // Keys other than cancel and quit do nothing while hashing.
+    press(
+        &mut state,
+        &[KeyCode::Enter, KeyCode::Tab, KeyCode::Char(' ')],
+    );
+    assert_eq!(state.screen, Screen::Settings);
+
+    state.handle_hash_update(HashUpdate::Finished(Ok(sha256(b"iso"))));
+    assert_eq!(state.screen, Screen::Confirm);
+    assert_eq!(
+        state.hash_status,
+        Some(HashStatus::Verified(HashAlg::Sha256))
+    );
+    assert!(screen_text(&mut state).contains("SHA-256 verified"));
+
+    // Back and forth without changing anything does not hash again.
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.screen, Screen::Settings);
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Confirm);
+    assert!(state.take_commands().is_empty());
+}
+
+#[test]
+fn compressed_image_hash_of_choice_reaches_the_hasher() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "raspios.img.xz", b"xz");
+    let mut state = on_settings(&dir, "raspios.img.xz");
+
+    // Default: the hash is of the compressed file, so hash it as stored.
+    press_next(&mut state);
+    let [Command::StartHash(workflow)] = &state.take_commands()[..] else {
+        panic!("expected one hash to start");
+    };
+    assert_eq!(workflow.compression, CompressionFormat::Identity);
+    state.handle_event(key(KeyCode::Esc));
+
+    focus_field(&mut state, Field::HashOf);
+    state.handle_event(key(KeyCode::Right));
+    press_next(&mut state);
+    let commands = state.take_commands();
+    let Some(Command::StartHash(workflow)) = commands.last() else {
+        panic!("expected a hash to start");
+    };
+    assert_eq!(workflow.compression, CompressionFormat::Xz);
+}
+
+#[test]
+fn mismatching_hash_shows_both_values_and_blocks_confirm() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+    let wrong = sha256(b"something else");
+    type_text(&mut state, &hex(&wrong));
+    press_next(&mut state);
+    assert_eq!(state.take_commands().len(), 1);
+
+    state.handle_hash_update(HashUpdate::Finished(Ok(sha256(b"iso"))));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(matches!(
+        state.verification,
+        Some(Verification::Mismatch { .. })
+    ));
+    let text = screen_text(&mut state);
+    assert!(text.contains("The SHA-256 hash does not match!"), "{text}");
+    assert!(
+        text.contains(&format!("Expected: {}", hex(&wrong))),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Actual:   {}", hex(&sha256(b"iso")))),
+        "{text}"
+    );
+
+    // The only way on is back to the form, with the hash field focused.
+    for code in [KeyCode::Tab, KeyCode::Right, KeyCode::Char(' ')] {
+        state.handle_event(key(code));
+        assert!(state.verification.is_some());
+    }
+    state.handle_event(click(40, 0));
+    assert!(state.verification.is_some());
+    state.handle_event(key(KeyCode::Enter));
+    assert!(state.verification.is_none());
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(state.settings.focus(), Field::Hash);
+    assert!(!state.can_visit(Screen::Confirm));
+    assert!(state.hash_status.is_none());
+
+    // Trying again with the same wrong hash runs the check again.
+    press_next(&mut state);
+    assert_eq!(state.take_commands().len(), 1);
+    state.handle_hash_update(HashUpdate::Finished(Ok(sha256(b"iso"))));
+    state.handle_event(key(KeyCode::Esc));
+
+    // Clearing the hash and explicitly skipping is the way through.
+    press(&mut state, &[KeyCode::Delete, KeyCode::Enter]);
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Confirm);
+    assert_eq!(state.hash_status, Some(HashStatus::Skipped));
+}
+
+#[test]
+fn hash_check_can_be_cancelled_and_late_results_are_ignored() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = on_settings(&dir, "debian.iso");
+    press_next(&mut state);
+    state.take_commands();
+
+    state.handle_event(key(KeyCode::Esc));
+    assert!(state.verification.is_none());
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(state.take_commands(), [Command::CancelHash]);
+
+    state.handle_hash_update(HashUpdate::Finished(Ok(sha256(b"iso"))));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(state.hash_status.is_none());
+}
+
+#[test]
+fn hashing_failure_is_reported() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = on_settings(&dir, "debian.iso");
+    press_next(&mut state);
+
+    state.handle_hash_update(HashUpdate::Finished(Err("disk on fire".into())));
+    let text = screen_text(&mut state);
+    assert!(text.contains("The image could not be hashed."), "{text}");
+    assert!(text.contains("disk on fire"), "{text}");
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(state.verification.is_none());
+}
+
+// --------------------------------------------------------------- Confirm ---
+
+#[test]
+fn confirm_renders_summary_and_erase_warning() {
+    let dir = TempDir::populated();
+    let mut state = on_confirm(&dir);
+
+    let text = screen_text(&mut state);
+    assert!(text.contains(" Confirm "), "{text}");
+    assert!(text.contains("debian.iso"), "{text}");
+    assert!(text.contains("Size         3 B"), "{text}");
+    assert!(text.contains("Compression  no compression"), "{text}");
+    assert!(
+        text.contains("Hash         not verified (skipped)"),
+        "{text}"
+    );
+    assert!(text.contains("Device       /dev/sdb"), "{text}");
+    assert!(text.contains("Model        Cruzer Blade"), "{text}");
+    assert!(text.contains("Size         17.2 GB"), "{text}");
+    assert!(text.contains(ERASE_WARNING), "{text}");
+    assert!(text.contains("[ Back ]  [ Burn ]"), "{text}");
+    assert!(text.contains("Enter go back"), "{text}");
+}
+
+#[test]
+fn burn_is_not_the_default_focus_and_enter_goes_back() {
+    let dir = TempDir::populated();
+    let mut state = on_confirm(&dir);
+
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Back);
+    state.handle_event(key(KeyCode::Enter));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(state.take_burn().is_none());
+
+    // Space on the default focus goes back as well.
+    press_next(&mut state);
+    state.handle_event(key(KeyCode::Char(' ')));
+    assert_eq!(state.screen, Screen::Settings);
+    assert!(state.take_burn().is_none());
+
+    // Having focused Burn on an earlier visit does not carry over.
+    press_next(&mut state);
+    state.handle_event(key(KeyCode::Right));
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Burn);
+    state.handle_event(key(KeyCode::Esc));
+    press_next(&mut state);
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Back);
+    assert!(state.take_burn().is_none());
+}
+
+#[test]
+fn burn_button_produces_the_same_workflow_the_prompts_build() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "raspios.img.xz");
+    state.handle_event(key(KeyCode::Enter)); // skip hash
+    focus_field(&mut state, Field::Root);
+    state.handle_event(key(KeyCode::Left)); // ask -> never
+    press_next(&mut state);
+
+    press(&mut state, &[KeyCode::Tab]);
+    assert!(screen_text(&mut state).contains("Enter BURN"));
+    state.handle_event(key(KeyCode::Enter));
+
+    let plan = state.take_burn().expect("Burn was pressed");
+    assert_eq!(plan.root, UseSudo::Never);
+    assert_eq!(plan.workflow.input_file, dir.path().join("raspios.img.xz"));
+    assert_eq!(plan.workflow.input_file_size.as_u64(), 2);
+    assert_eq!(plan.workflow.compression, CompressionFormat::Xz);
+    assert_eq!(plan.workflow.target, disks()[1]);
+    // It is handed out once.
+    assert!(state.take_burn().is_none());
+}
+
+#[test]
+fn confirm_mouse_needs_two_clicks_on_burn() {
+    let dir = TempDir::populated();
+    let mut state = on_confirm(&dir);
+
+    let row = row_of(&mut state, "[ Burn ]");
+    let burn_x = column_of(&mut state, row, "[ Burn ]") + 2;
+    let back_x = column_of(&mut state, row, "[ Back ]") + 2;
+
+    state.handle_event(click(burn_x, row));
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Burn);
+    assert!(state.take_burn().is_none(), "the first click only focuses");
+    state.handle_event(click(burn_x, row));
+    assert!(state.take_burn().is_some());
+
+    let mut state = on_confirm(&dir);
+    draw(&mut state);
+    state.handle_event(click(back_x, row));
+    assert_eq!(state.screen, Screen::Settings);
+}
+
+#[test]
+fn confirm_refuses_an_image_larger_than_the_target() {
     let dir = TempDir::populated();
     let mut state = WizardState::with_source(&dir.path().join("debian.iso")).unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    // A "disk" of zero bytes cannot hold the 3-byte image.
+    state
+        .target
+        .set_disks(vec![fake_disk("sdz", "Tiny", 0, Removable::Yes)]);
+    press(&mut state, &[KeyCode::Enter, KeyCode::Enter]);
+    press_next(&mut state);
+    assert_eq!(state.screen, Screen::Confirm);
 
-    // The disk list is "loading" for the first two polls, then appears.
-    let mut polls = 0;
-    let poll_disks = || {
-        polls += 1;
-        (polls > 2).then(disks)
+    let text = screen_text(&mut state);
+    assert!(
+        text.contains("The image (3 B) is larger than the target (0 B)."),
+        "{text}"
+    );
+    assert!(!text.contains(ERASE_WARNING), "{text}");
+
+    press(&mut state, &[KeyCode::Right, KeyCode::Enter]);
+    assert!(state.take_burn().is_none());
+    assert_eq!(state.screen, Screen::Confirm);
+
+    let row = row_of(&mut state, "[ Burn ]");
+    let burn_x = column_of(&mut state, row, "[ Burn ]") + 2;
+    state.handle_event(click(burn_x, row));
+    state.handle_event(click(burn_x, row));
+    assert!(state.take_burn().is_none());
+}
+
+#[test]
+fn start_failure_returns_to_confirm_with_the_reason() {
+    let dir = TempDir::populated();
+    let mut state = on_confirm(&dir);
+    press(&mut state, &[KeyCode::Right, KeyCode::Enter]);
+    assert!(state.take_burn().is_some());
+
+    state.report_start_failure("Not allowed to escalate".into());
+    assert_eq!(state.screen, Screen::Confirm);
+    assert_eq!(state.confirm.focus(), ConfirmFocus::Back);
+    assert!(screen_text(&mut state).contains("Could not start writing: Not allowed to escalate"));
+}
+
+#[test]
+fn confirm_cannot_be_reached_from_the_header() {
+    let dir = TempDir::populated();
+    let mut state = on_settings(&dir, "debian.iso");
+    let confirm_x = column_of(&mut state, 0, "4 Confirm");
+    let progress_x = column_of(&mut state, 0, "5 Progress");
+
+    state.handle_event(click(confirm_x, 0));
+    assert_eq!(state.screen, Screen::Settings);
+    state.handle_event(click(progress_x, 0));
+    assert_eq!(state.screen, Screen::Settings);
+
+    // From Confirm, earlier steps can be clicked.
+    let mut state = on_confirm(&dir);
+    let settings_x = column_of(&mut state, 0, "3 Settings");
+    state.handle_event(click(settings_x, 0));
+    assert_eq!(state.screen, Screen::Settings);
+}
+
+// ------------------------------------------------------------ Event loop ---
+
+#[test]
+fn event_loop_runs_the_whole_flow_and_exits_with_a_burn_plan() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = WizardState::with_source(&dir.path().join("debian.iso")).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    let mut backend = FakeBackend {
+        disks: Some(disks()),
+        hash_updates: VecDeque::from([
+            HashUpdate::Progress { done: 1, total: 3 },
+            HashUpdate::Finished(Ok(sha256(b"iso"))),
+        ]),
+        ..Default::default()
     };
 
+    let term = |code| WizardEvent::Term(key(code));
+    let events = vec![
+        term(KeyCode::Enter),   // Target: pick /dev/sdb
+        term(KeyCode::BackTab), // Settings: wrap from Compression to Next
+        term(KeyCode::Enter),   // Next: starts the hash
+        WizardEvent::Tick,      // hash finishes, Confirm appears
+        WizardEvent::Term(Event::Resize(WIDTH, HEIGHT)),
+        term(KeyCode::Right),
+        term(KeyCode::Enter), // Burn
+        // Never reached: the loop has already ended.
+        term(KeyCode::Char('q')),
+    ];
+    let exit = run_loop(&mut terminal, &mut state, events, &mut backend).unwrap();
+
+    let LoopExit::Burn(plan) = exit else {
+        panic!("expected the loop to end with a burn plan, got {exit:?}");
+    };
+    assert_eq!(plan.workflow.target.name, "sdb");
+    assert_eq!(plan.root, UseSudo::Ask);
+    assert_eq!(backend.started.len(), 1);
+    assert_eq!(backend.cancelled, 0);
+    assert!(!state.should_quit());
+    assert_eq!(
+        state.hash_status,
+        Some(HashStatus::Verified(HashAlg::Sha256))
+    );
+}
+
+#[test]
+fn event_loop_waits_for_disks_cancels_hash_and_stops_on_quit() {
+    let dir = TempDir::populated();
+    write_sums_file(&dir, "SHA256SUMS", "debian.iso", b"iso");
+    let mut state = WizardState::with_source(&dir.path().join("debian.iso")).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    let mut backend = FakeBackend::default();
+
+    // Still loading: Enter has nothing to select.
+    let events = vec![WizardEvent::Term(key(KeyCode::Enter)), WizardEvent::Tick];
+    let exit = run_loop(&mut terminal, &mut state, events, &mut backend).unwrap();
+    assert_eq!(exit, LoopExit::Quit);
+    assert_eq!(state.screen, Screen::Target);
+    assert!(
+        screen_lines(&terminal)
+            .join("\n")
+            .contains("Looking for disks")
+    );
+
+    backend.disks = Some(disks());
+    let term = |code| WizardEvent::Term(key(code));
     let events = vec![
         WizardEvent::Tick,
+        term(KeyCode::Enter),
+        term(KeyCode::BackTab),
+        term(KeyCode::Enter), // hash starts and never finishes
         WizardEvent::Tick,
-        WizardEvent::Term(key(KeyCode::Down)),
-        WizardEvent::Term(key(KeyCode::Enter)),
-        WizardEvent::Term(Event::Resize(WIDTH, HEIGHT)),
-        WizardEvent::Term(key(KeyCode::Char('q'))),
-        // Never reached: the loop has already stopped.
-        WizardEvent::Term(key(KeyCode::Esc)),
+        term(KeyCode::Esc), // cancel
+        WizardEvent::Tick,
+        term(KeyCode::Tab), // off the text field, so q quits
+        term(KeyCode::Char('q')),
+        term(KeyCode::Enter),
     ];
-    run_loop(&mut terminal, &mut state, events, poll_disks).unwrap();
-
+    let exit = run_loop(&mut terminal, &mut state, events, &mut backend).unwrap();
+    assert_eq!(exit, LoopExit::Quit);
     assert!(state.should_quit());
+    assert_eq!(backend.started.len(), 1);
+    assert_eq!(backend.cancelled, 1);
     assert_eq!(state.screen, Screen::Settings);
-    assert_eq!(state.chosen_target.as_ref().unwrap().name, "sdc");
-    assert!(screen_lines(&terminal).join("\n").contains("PLACEHOLDER"));
 }
 
 #[test]
@@ -748,6 +1539,12 @@ fn event_loop_reports_terminal_errors() {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
 
     let events = vec![WizardEvent::TermError("gone".into())];
-    let err = run_loop(&mut terminal, &mut state, events, || None).unwrap_err();
+    let err = run_loop(
+        &mut terminal,
+        &mut state,
+        events,
+        &mut FakeBackend::default(),
+    )
+    .unwrap_err();
     assert!(err.to_string().ends_with("gone"), "{err}");
 }
