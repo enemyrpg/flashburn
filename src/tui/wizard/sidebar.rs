@@ -233,23 +233,7 @@ fn render_burn(frame: &mut Frame, area: Rect, burn: &BurnButton) {
 
     match burn {
         BurnButton::Ready { focused } => {
-            // A solid block: every row filled, the label on the middle one.
-            let label = ellipsize_end(&focus("Burn ↵", *focused), room);
-            let lines: Vec<Line> = (0..area.height)
-                .map(|row| {
-                    if row == area.height / 2 {
-                        Line::raw(label.clone())
-                    } else {
-                        Line::raw("")
-                    }
-                })
-                .collect();
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .alignment(Alignment::Center)
-                    .style(theme::accent_block()),
-                area,
-            );
+            render_solid_button(frame, area, &focus("Burn ↵", *focused));
         }
         BurnButton::Disabled { focused } => {
             let label = ellipsize_end(&focus("Burn", *focused), room);
@@ -285,6 +269,60 @@ fn render_burn(frame: &mut Frame, area: Rect, burn: &BurnButton) {
             }
         }
     }
+}
+
+/// Draw the ready Burn button: a filled rectangle whose outline runs where
+/// the border lines of the cards run.
+///
+/// A card's border is a thin line through the middle of its outermost cells.
+/// Filling those cells completely would make the button look half a cell
+/// larger than the cards on every side, so its edge is drawn with half-block
+/// characters instead, and only the cells inside are filled.
+fn render_solid_button(frame: &mut Frame, area: Rect, label: &str) {
+    if area.width < 2 {
+        return;
+    }
+    let inner_width = (area.width - 2) as usize;
+    let edge = theme::button_edge();
+    let fill = theme::button_fill();
+
+    // The label centred in the fill, which is one row high.
+    let label = ellipsize_end(label, inner_width.saturating_sub(2));
+    let pad = inner_width - text_width(&label);
+    let middle = Line::from(vec![
+        Span::styled("▐", edge),
+        Span::styled(
+            format!(
+                "{}{label}{}",
+                " ".repeat(pad / 2),
+                " ".repeat(pad - pad / 2)
+            ),
+            fill,
+        ),
+        Span::styled("▌", edge),
+    ]);
+
+    let lines = if area.height >= 3 {
+        let mut lines = vec![Line::styled(format!("▗{}▖", "▄".repeat(inner_width)), edge)];
+        // Any extra rows between the edges are plain fill.
+        for row in 1..area.height - 1 {
+            if row == area.height / 2 {
+                lines.push(middle.clone());
+            } else {
+                lines.push(Line::from(vec![
+                    Span::styled("▐", edge),
+                    Span::styled(" ".repeat(inner_width), fill),
+                    Span::styled("▌", edge),
+                ]));
+            }
+        }
+        lines.push(Line::styled(format!("▝{}▘", "▀".repeat(inner_width)), edge));
+        lines
+    } else {
+        // A single row has no room for a top and a bottom edge.
+        vec![middle]
+    };
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// Draw a bordered box filling `area` with `label` centred on its middle

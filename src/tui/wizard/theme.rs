@@ -84,6 +84,21 @@ pub fn accent_block() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// The inside of the ready Burn button: a solid accent fill.
+///
+/// Not bold, unlike [`accent_block`]: some terminals brighten bold text and
+/// some brighten its reversed background too, and the fill has to be the
+/// very same colour as the half blocks of [`button_edge`] around it.
+pub fn button_fill() -> Style {
+    fg(ACCENT).add_modifier(Modifier::REVERSED)
+}
+
+/// The half-block characters that form the edge of the ready Burn button.
+/// Their foreground is the colour that [`button_fill`] shows as background.
+pub fn button_edge() -> Style {
+    fg(ACCENT)
+}
+
 /// Text for things that are done or verified.
 pub fn success() -> Style {
     fg(SUCCESS)

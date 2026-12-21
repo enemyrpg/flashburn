@@ -36,7 +36,7 @@ Choosing an image moves you on to Drive, and choosing a drive to Options, but
 you can visit the sections in any order with `Tab` or by clicking a card.
 Burn is a dashed outline until all three are in order; pressing it anyway
 tells you what is missing and takes you there. Once everything is in place it
-turns into a solid block. During a write it becomes a box showing the
+turns into a solid block whose edges follow the cards' border lines. During a write it becomes a box showing the
 progress, and ends green with "Done" or red with "Failed".
 
 The screens below are what flashburn draws, as plain text. The folder and the
@@ -145,9 +145,9 @@ refused.
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
-                             │                                                                 │
-           Burn ↵            │                                                                 │
-                             │                                                                 │
+▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ │                                                                 │
+▐          Burn ↵          ▌ │                                                                 │
+▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  ↑↓ option   ←→ change   Tab section   b burn
 ```
@@ -193,9 +193,9 @@ Then flashburn asks:
                  ╰────────────────────────────────────────────────────────────╯                │
                              │                                                                 │
                              │                                                                 │
-                             │                                                                 │
-           Burn ↵            │                                                                 │
-                             │                                                                 │
+▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ │                                                                 │
+▐          Burn ↵          ▌ │                                                                 │
+▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  Esc cancel   y erase and burn   ←→ choose   Enter cancel
 ```
@@ -235,9 +235,9 @@ moment ago) the write simply starts. Otherwise a pop-up asks for it:
                              │                                                                 │
                              │                                                                 │
                              │                                                                 │
-                             │                                                                 │
-           Burn ↵            │                                                                 │
-                             │                                                                 │
+▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ │                                                                 │
+▐          Burn ↵          ▌ │                                                                 │
+▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  Enter continue   Esc cancel
 ```
@@ -379,9 +379,9 @@ up where it was when you enlarge it.
                     │ Second click    open or choose the selected row      │                   │
                     │ Erase and burn  click twice to burn                  │                   │
                     │ Wheel           scroll a list                        │                   │
-                    ╰──────────────────────────────────────────────────────╯                   │
-           Burn ↵            │                                                                 │
-                             │                                                                 │
+▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄╰──────────────────────────────────────────────────────╯                   │
+▐          Burn ↵          ▌ │                                                                 │
+▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
                              ╰─────────────────────────────────────────────────────────────────╯
  any key closes help
 ```

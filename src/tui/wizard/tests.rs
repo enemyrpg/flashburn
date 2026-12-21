@@ -1501,14 +1501,19 @@ fn burn_button_looks_disabled_until_everything_is_in_place() {
     let lines = screen_lines(&terminal);
     let y = lines.iter().position(|l| l.contains("Burn")).unwrap();
     let buffer = terminal.backend().buffer();
-    // A solid accent block, three rows high, with no border characters.
+    // Filled inside, in the accent colour, and never a painted background.
     for row in [y - 1, y, y + 1] {
         for x in 0..20 {
             let cell = &buffer[(x, row as u16)];
-            assert!(cell.modifier.contains(Modifier::REVERSED), "({x}, {row})");
-            assert_eq!(cell.fg, Color::Yellow);
+            assert_eq!(cell.fg, Color::Yellow, "({x}, {row})");
             assert_eq!(cell.bg, Color::Reset);
         }
+    }
+    for x in 1..20 {
+        assert!(
+            buffer[(x, y as u16)].modifier.contains(Modifier::REVERSED),
+            "{x}"
+        );
     }
     assert!(!lines[y].contains('╎'));
 
@@ -1590,11 +1595,16 @@ fn burn_area_lines_up_with_the_cards_in_every_state() {
         let buffer = terminal.backend().buffer();
         for y in burn.top()..burn.bottom() {
             for x in burn.left()..burn.right() {
-                assert!(
+                assert_eq!(buffer[(x, y)].fg, Color::Yellow, "({x}, {y})");
+                // Only the cells inside the edge are filled.
+                let inside = x > burn.left()
+                    && x < burn.right() - 1
+                    && (compact || (y > burn.top() && y < burn.bottom() - 1));
+                assert_eq!(
                     buffer[(x, y)].modifier.contains(Modifier::REVERSED),
+                    inside,
                     "({x}, {y})"
                 );
-                assert_eq!(buffer[(x, y)].fg, Color::Yellow);
             }
         }
 
@@ -1639,6 +1649,93 @@ fn burn_area_lines_up_with_the_cards_in_every_state() {
             );
         }
     }
+}
+
+#[test]
+fn ready_burn_button_is_drawn_inside_the_line_of_the_card_borders() {
+    theme::set_color_enabled(true);
+    let dir = TempDir::populated();
+    let mut state = ready(&dir);
+
+    // Full layout: the sidebar is 28 columns wide at 80 columns.
+    let terminal = draw_terminal(&mut state, 80, 24);
+    let lines = screen_lines(&terminal);
+    let burn = state.sidebar_areas().burn;
+    assert_eq!((burn.x, burn.width, burn.height), (0, 28, 3));
+    let rows: Vec<String> = (burn.top()..burn.bottom())
+        .map(|y| lines[y as usize].chars().take(28).collect())
+        .collect();
+    // Half blocks all the way round: lower halves on top, upper halves at
+    // the bottom, inner halves at the sides, quadrants in the corners. The
+    // filled shape therefore ends half a cell inside its rectangle, exactly
+    // where the border lines of the cards above it run.
+    assert_eq!(
+        rows,
+        [
+            "▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖",
+            "▐          Burn ↵          ▌",
+            "▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘",
+        ]
+    );
+    // The card directly above uses the same columns for its corners.
+    let card = state.sidebar_areas().cards[2];
+    let card_bottom: String = lines[(card.bottom() - 1) as usize]
+        .chars()
+        .take(28)
+        .collect();
+    assert_eq!(card_bottom, "╰──────────────────────────╯");
+
+    // The edge is the accent colour as foreground; the inside is the same
+    // colour made solid by reversed video. Nothing is bold, so no terminal
+    // can brighten one and not the other.
+    let buffer = terminal.backend().buffer();
+    for y in burn.top()..burn.bottom() {
+        for x in burn.left()..burn.right() {
+            let cell = &buffer[(x, y)];
+            let inside = x > 0 && x < 27 && y == burn.top() + 1;
+            assert_eq!(cell.fg, Color::Yellow, "({x}, {y})");
+            assert_eq!(cell.bg, Color::Reset, "({x}, {y})");
+            assert_eq!(
+                cell.modifier.contains(Modifier::REVERSED),
+                inside,
+                "({x}, {y})"
+            );
+            assert!(!cell.modifier.contains(Modifier::BOLD), "({x}, {y})");
+        }
+    }
+
+    // With the keyboard focus on it.
+    press(&mut state, &[KeyCode::Up, KeyCode::Up, KeyCode::Tab]);
+    let lines = draw_at(&mut state, 80, 24);
+    let middle: String = lines[(burn.y + 1) as usize].chars().take(28).collect();
+    assert_eq!(middle, "▐        > Burn ↵ <        ▌");
+
+    // Collapsed sidebar: one row, so only the side edges.
+    let mut state = ready(&dir);
+    let lines = draw_at(&mut state, 64, 20);
+    let burn = state.sidebar_areas().burn;
+    assert_eq!((burn.x, burn.width, burn.height), (0, 64, 1));
+    let row = &lines[burn.y as usize];
+    assert!(row.starts_with("▐ ") && row.ends_with(" ▌"), "{row}");
+    assert_eq!(text_width(row), 64, "{row}");
+    assert_eq!(row.trim_matches(['▐', '▌', ' ']), "Burn ↵");
+
+    // Without colour the same shapes are used: the half blocks are the
+    // default foreground, and so is the reversed inside.
+    theme::set_color_enabled(false);
+    let mut state = ready(&dir);
+    let terminal = draw_terminal(&mut state, 80, 24);
+    let burn = state.sidebar_areas().burn;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, burn.y)].symbol(), "▗");
+    assert_eq!(buffer[(0, burn.y)].fg, Color::Reset);
+    assert_eq!(buffer[(5, burn.y + 1)].fg, Color::Reset);
+    assert!(
+        buffer[(5, burn.y + 1)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    theme::set_color_enabled(true);
 }
 
 #[test]
@@ -2780,7 +2877,12 @@ fn narrow_terminals_get_single_line_cards() {
         "{}",
         lines[4]
     );
-    assert!(lines[5].trim() == "Burn ↵", "{}", lines[5]);
+    assert_eq!(
+        lines[5].trim_matches(['▐', '▌', ' ']),
+        "Burn ↵",
+        "{}",
+        lines[5]
+    );
     assert!(lines[6].starts_with('╭'), "{}", lines[6]);
     assert!(!text.contains("╭ 1  IMAGE"), "{text}");
     assert!(
