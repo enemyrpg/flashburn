@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing!
 
-Development of Caligula is done around the [Github repository](https://github.com/ifd3f/caligula). When contributing to the repository, if the change is relatively trivial, feel free to submit a pull request directly without opening an issue. However, for anything that may require larger changes, please first discuss the change you wish to make by [creating an issue](https://github.com/ifd3f/caligula/issues/new/choose).
+Development of flashburn is done around the [GitHub repository](https://github.com/enemyrpg/flashburn). When contributing to the repository, if the change is relatively trivial, feel free to submit a pull request directly without opening an issue. However, for anything that may require larger changes, please first discuss the change you wish to make by [creating an issue](https://github.com/enemyrpg/flashburn/issues/new/choose).
 
 ## Developer environment
 
@@ -20,7 +20,7 @@ To perform linting checks locally, you can run `scripts/lint.sh` or `nix run .#l
 
 Once you've made your changes and have submitted your PR, **please try to ensure all checks pass!** However, if it makes sense to merge something before all checks are green (for example, due to known CI failures), that's fine.
 
-You may merge the PR once you have the sign-off of a maintainer (most likely the the Malevolent Dictator for Life [@ifd3f](https://github.com/ifd3f)), or if you do not have permission to do that, you may request the reviewer to merge it for you.
+You may merge the PR once you have the sign-off of a maintainer ([@enemyrpg](https://github.com/enemyrpg)), or if you do not have permission to do that, you may request the reviewer to merge it for you.
 
 Other suggestions:
 - Update the README.md with details of changes to the user-facing interface. This includes new (non-private) environment variables, useful file locations, CLI flags, and new behaviors.
@@ -36,6 +36,6 @@ Releases are done periodically (though not necessarily with every PR).
 
 ### Squashes or merges?
 
-Caligula uses a combination of both.
+flashburn uses a combination of both.
 - Small changes (<200 LoC-ish or less) generally get squashed.
 - I prefer to merge larger changes because it's good to track the development history of those changes.

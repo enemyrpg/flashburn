@@ -16,7 +16,7 @@ use crate::{
     util::stdiomux,
 };
 
-/// Actual CaligulaFacade implementation used by Caligula.
+/// Actual FlashburnFacade implementation used by Flashburn.
 pub struct FacadeImpl {
     inner: tokio::sync::Mutex<Inner>,
 }

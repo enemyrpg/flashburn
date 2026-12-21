@@ -1,4 +1,4 @@
-//! Exposes the [`CaligulaFacade`], which is a facade that orchestrates all
+//! Exposes the [`FlashburnFacade`], which is a facade that orchestrates all
 //! "high-level" work and tracks the state of worker tasks.
 
 use std::path::PathBuf;
@@ -31,13 +31,13 @@ macro_rules! gen_facade {
         ///
         /// This trait is split up into several subtraits, each representing a different
         /// kind of shared action the UI can take.
-        pub trait CaligulaFacade:
+        pub trait FlashburnFacade:
             Sync + Send + 'static $(+ $traits)*
         {
         }
 
 
-        impl<F> CaligulaFacade for F where
+        impl<F> FlashburnFacade for F where
             F: Sync + Send + 'static $(+ $traits)*
         {
         }
@@ -102,7 +102,7 @@ pub trait Escalator {
     fn is_escalated(&self) -> bool;
 }
 
-/// Make the actual prod-used CaligulaFacade implementation.
-pub async fn make_real_facade(log_path: String) -> Result<impl CaligulaFacade, SpawnDaemonError> {
+/// Make the actual prod-used FlashburnFacade implementation.
+pub async fn make_real_facade(log_path: String) -> Result<impl FlashburnFacade, SpawnDaemonError> {
     self::real::FacadeImpl::new(log_path).await
 }

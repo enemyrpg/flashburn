@@ -1,4 +1,4 @@
-//! [TUI (Terminal User Interface)](https://en.wikipedia.org/wiki/Text-based_user_interface) subsystem for Caligula.
+//! [TUI (Terminal User Interface)](https://en.wikipedia.org/wiki/Text-based_user_interface) subsystem for Flashburn.
 
 pub mod cli;
 mod fancy_ui;
@@ -11,7 +11,7 @@ use tracing::{debug, info};
 
 pub use self::{cli::BurnArgs, utils::ByteSpeed};
 use crate::{
-    facade::CaligulaFacade,
+    facade::FlashburnFacade,
     logging::LogPaths,
     tui::{
         simple_ui::do_setup_wizard,
@@ -23,7 +23,7 @@ use crate::{
 /// Entrypoint for both TUI-based UIs.
 pub fn main(
     runtime: impl RemoteSpawn,
-    facade: Arc<impl CaligulaFacade>,
+    facade: Arc<impl FlashburnFacade>,
     log_paths: Arc<LogPaths>,
     args: BurnArgs,
 ) -> anyhow::Result<()> {

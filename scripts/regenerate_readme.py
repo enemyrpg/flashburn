@@ -11,17 +11,17 @@ START_MARKER = "<!-- BEGIN GENERATED HELP OUTPUT -->"
 END_MARKER = "<!-- END GENERATED HELP OUTPUT -->"
 
 try:
-    caligula = sys.argv[1]
+    flashburn = sys.argv[1]
 except IndexError:
-    print("Provide path to caligula executable")
+    print("Provide path to flashburn executable")
     sys.exit(1)
 
 
 help_output = (
     subprocess.check_output(
-        ["caligula", "-h"],
-        executable=caligula,
-        env={"_CALIGULA_CONFIGURE_CLAP_FOR_README": "1"},
+        ["flashburn", "-h"],
+        executable=flashburn,
+        env={"_FLASHBURN_CONFIGURE_CLAP_FOR_README": "1"},
     )
     .decode("utf8")
     .strip()
@@ -58,7 +58,7 @@ with open("README.md", "w") as f:
 
     f.write(START_MARKER)
     f.write("\n\n```\n")
-    f.write("$ caligula\n")
+    f.write("$ flashburn\n")
     f.write(help_output)
     f.write("\n```\n\n")
     f.write(END_MARKER)

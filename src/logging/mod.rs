@@ -17,7 +17,7 @@ use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
 
 use crate::logging::error::RemediationAdvice;
 
-const ISSUE_TRACKER_URL: &str = "https://github.com/ifd3f/caligula/issues";
+const ISSUE_TRACKER_URL: &str = "https://github.com/enemyrpg/flashburn/issues";
 
 /// Helper for calculating which files to log to.
 #[derive(Debug, Clone)]
@@ -29,11 +29,11 @@ impl LogPaths {
     pub fn init(state_dir: impl AsRef<Path>) -> Self {
         Self {
             log_path: if cfg!(debug_assertions) {
-                "caligula.log".into()
+                "flashburn.log".into()
             } else {
                 state_dir
                     .as_ref()
-                    .join("caligula.log")
+                    .join("flashburn.log")
                     .to_str()
                     .unwrap()
                     .to_owned()
@@ -47,7 +47,7 @@ impl LogPaths {
 
     pub fn get_bug_report_msg(&self) -> String {
         format!(
-            "This is likely a bug caused by developer error. Please report the issue to https://github.com/ifd3f/caligula/issues and attach the log file in {}",
+            "This is likely a bug caused by developer error. Please report the issue to https://github.com/enemyrpg/flashburn/issues and attach the log file in {}",
             self.log_path
         )
     }

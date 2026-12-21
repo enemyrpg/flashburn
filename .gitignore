@@ -4,13 +4,13 @@
 *.jsonl
 SHA256SUMS
 *.bz2
-caligula*
+flashburn*
 pid
 *.data
 *.old
 proptest-regressions
-/caligula
-/caligula-*
+/flashburn
+/flashburn-*
 
 .idea/
 

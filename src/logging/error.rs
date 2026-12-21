@@ -62,9 +62,9 @@ fn write_error_message_to_terminal(
     let info = error.error_info();
     let header = match info.severity {
         ErrorSeverity::Panic => "!!! PROGRAM PANICKED !!!",
-        ErrorSeverity::Fatal => "Caligula encountered a fatal error and had to abort!",
+        ErrorSeverity::Fatal => "Flashburn encountered a fatal error and had to abort!",
         ErrorSeverity::Recoverable => {
-            "Caligula could not recover from an error it should have recovered from!"
+            "Flashburn could not recover from an error it should have recovered from!"
         }
     };
 

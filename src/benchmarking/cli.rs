@@ -4,9 +4,9 @@ use clap::{Parser, Subcommand};
 
 use crate::benchmarking::benches::BenchType;
 
-const BENCH_ABOUT: &str = "Caligula benchmarking subsystem.
+const BENCH_ABOUT: &str = "Flashburn benchmarking subsystem.
 
-WARNING: THESE COMMANDS ARE EXTREMELY DANGEROUS! THIS IS A SUBSYSTEM MEANT FOR CALIGULA \
+WARNING: THESE COMMANDS ARE EXTREMELY DANGEROUS! THIS IS A SUBSYSTEM MEANT FOR FLASHBURN \
                            DEVELOPERS, RATHER THAN END USERS! COMMAND STABILITY IS NOT \
                            GUARANTEED, AND IF YOU USE THIS, DO NOT EXPECT TO RECEIVE ANY HELP \
                            WHATSOEVER! YOU HAVE BEEN WARNED!";

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use crate::{
     facade::{
-        CaligulaFacade, EscalationMethod, OrchestratorExt, SpawnDaemonError, WVState,
+        FlashburnFacade, EscalationMethod, OrchestratorExt, SpawnDaemonError, WVState,
         WriteVerifyWorkflow, WriteVerifyWorkflowError, watch::Watch,
     },
     util::runtime::RemoteSpawn,
 };
 
-pub trait FacadeExt: CaligulaFacade + OrchestratorExt<WriteVerifyWorkflow> {
-    /// Like [`CaligulaFacade::start_write_verify()`], but it blocks your thread
+pub trait FacadeExt: FlashburnFacade + OrchestratorExt<WriteVerifyWorkflow> {
+    /// Like [`FlashburnFacade::start_write_verify()`], but it blocks your thread
     /// while waiting for it to start.
     ///
     /// THIS SHOULD ABSOLUTELY NOT UNDER ANY CIRCUMSTANCES be used in an async
@@ -31,7 +31,7 @@ pub trait FacadeExt: CaligulaFacade + OrchestratorExt<WriteVerifyWorkflow> {
             .expect("remote task dropped!")
     }
 
-    /// Like [`CaligulaFacade::escalate()`], but it blocks your thread while
+    /// Like [`FlashburnFacade::escalate()`], but it blocks your thread while
     /// waiting for it to start.
     ///
     /// THIS SHOULD ABSOLUTELY NOT UNDER ANY CIRCUMSTANCES be used in an async
@@ -49,4 +49,4 @@ pub trait FacadeExt: CaligulaFacade + OrchestratorExt<WriteVerifyWorkflow> {
     }
 }
 
-impl<O: CaligulaFacade + OrchestratorExt<WriteVerifyWorkflow>> FacadeExt for O {}
+impl<O: FlashburnFacade + OrchestratorExt<WriteVerifyWorkflow>> FacadeExt for O {}

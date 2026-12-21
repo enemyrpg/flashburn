@@ -18,7 +18,7 @@ use self::{
 use super::cli::BurnArgs;
 use crate::{
     facade::{
-        CaligulaFacade, Orchestrator, SpawnDaemonError, WVState, WriteVerifyWorkflow,
+        FlashburnFacade, Orchestrator, SpawnDaemonError, WVState, WriteVerifyWorkflow,
         watch::Watch,
         workflow::{hash::HashWorkflow, write_verify::WriteVerifyWorkflowError},
     },
@@ -81,7 +81,7 @@ pub enum WriteOrEscalateError {
 /// sudo based on what's provided in the `root` argument.
 #[tracing::instrument(skip_all, fields(root, interactive))]
 pub fn try_start_write_or_escalate(
-    facade: Arc<impl CaligulaFacade>,
+    facade: Arc<impl FlashburnFacade>,
     runtime: &impl RemoteSpawn,
     args: &WriteVerifyWorkflow,
     root: UseSudo,
@@ -113,7 +113,7 @@ pub fn try_start_write_or_escalate(
 
 fn request_escalation(
     runtime: &impl RemoteSpawn,
-    facade: Arc<impl CaligulaFacade>,
+    facade: Arc<impl FlashburnFacade>,
     root: UseSudo,
     interactive: bool,
     args: &WriteVerifyWorkflow,

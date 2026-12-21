@@ -31,7 +31,7 @@ pub struct BurnArgs {
     ///  - `none` means no compression.
     ///
     /// All other options are compression formats supported by this build of
-    /// caligula.
+    /// flashburn.
     #[arg(short = 'z', long, default_value = "ask")]
     pub compression: CompressionArg,
 

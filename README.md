@@ -1,26 +1,29 @@
-# Caligula Burning Tool
+# flashburn
 
-[![CI](https://github.com/ifd3f/caligula/actions/workflows/ci.yml/badge.svg)](https://github.com/ifd3f/caligula/actions/workflows/ci.yml)
+![Screenshot of the TUI verifying a disk.](./images/caligula.png)
 
-![Screenshot of the Caligula TUI verifying a disk.](./images/caligula.png)
+_flashburn_ is a user-friendly, lightweight TUI for imaging disks.
 
-_Caligula_ is a user-friendly, lightweight TUI for imaging disks.
+> **flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula)** by
+> Astrid Yu, and is distributed under the same GPL-3.0 licence. All credit for
+> the original tool goes to its author and contributors. Please do not report
+> flashburn problems to the Caligula project.
 
 <!-- BEGIN GENERATED HELP OUTPUT -->
 
 ```
-$ caligula
+$ flashburn
 A lightweight, user-friendly disk imaging tool
 
-Usage: caligula
-       caligula burn [OPTIONS] <IMAGE>
-       caligula help [COMMAND]...
+Usage: flashburn
+       flashburn burn [OPTIONS] <IMAGE>
+       flashburn help [COMMAND]...
 
 Options:
   -h, --help     Print help
   -V, --version  Print version
 
-caligula burn:
+flashburn burn:
 A lightweight, user-friendly disk imaging tool
   <IMAGE>                          Input image to burn
   -o <OUT>                         Where to write the output. If not supplied, we will search for possible disks and ask you for where you want to burn
@@ -35,7 +38,7 @@ A lightweight, user-friendly disk imaging tool
   -h, --help                       Print help (see more with '--help')
   -V, --version                    Print version
 
-caligula help:
+flashburn help:
 Print this message or the help of the given subcommand(s)
   [COMMAND]...  Print help for the subcommand(s)
 ```
@@ -56,46 +59,27 @@ Print this message or the help of the given subcommand(s)
 
 ## How to install
 
-[![Packaging status](https://repology.org/badge/vertical-allrepos/caligula-burning-tool.svg)](https://repology.org/project/caligula-burning-tool/versions)
+flashburn is not packaged anywhere yet. Build it from source with a recent
+stable Rust toolchain:
 
-There are a couple of ways to install Caligula.
-
-- **Binary release:** You can download pre-built binaries from [the latest Github release](https://github.com/ifd3f/caligula/releases/latest).
-- **Arch Linux:**
-  - [Official repository](https://archlinux.org/packages/extra/x86_64/caligula): `pacman -S caligula`
-  - [caligula-bin on the AUR](https://aur.archlinux.org/packages/caligula-bin): We also automatically publish binaries with every release.
-  - [caligula-git on the AUR](https://aur.archlinux.org/packages/caligula-git): Build from latest commit on `main` branch
-  - [caligula-git on archlinuxcn](https://github.com/archlinuxcn/repo/tree/master/archlinuxcn/caligula-git): Prebuilt binaries from latest commit on `main` branch
-- **Nix:**
-  - [Nixpkgs](https://github.com/NixOS/nixpkgs/blob/master/pkgs/by-name/ca/caligula/package.nix): `nix-env -i caligula`
-  - Repository flake: If your system is flake-enabled, you can use `github:ifd3f/caligula`. You should probably pin to a version, though, because `main` can potentially break.
-- **Homebrew**: [philocalyst has made a homebrew tap for caligula](https://github.com/philocalyst/homebrew-tap): `brew tap philocalyst/tap && brew install caligula`
-- **Cargo:** Caligula is published on [crates.io](https://crates.io/crates/caligula). Just run `cargo install caligula`
-- **Build from source:** This is a relatively standard cargo project so you should be able to just `git clone` and `cargo build --release` it.
+```sh
+git clone https://github.com/enemyrpg/flashburn
+cd flashburn
+cargo build --release
+# the binary is at target/release/flashburn
+```
 
 ### Platform support
 
-| OS    | Architecture | Automated builds | Basic tests | Full tests |
-| ----- | ------------ | ---------------- | ----------- | ---------- |
-| Linux | x86_64       | ✅               | ✅          | ✅         |
-|       | aarch64      | ✅               | ❌          | ❌         |
-| MacOS | x86_64       | ✅               | ✅          | ❌         |
-|       | aarch64      | ✅               | ✅          | ❌         |
-
-Notes on definitions:
-
-- **Automated builds** means we ensure that the platform is able to build inside CI and we publish binaries for the platform. This does not guarantee that Caligula works at all!
-- **Basic tests** means we run unit tests, and test that `caligula --help` works. Caligula is _likely_ to work on this platform, but there is potential for uncaught issues between releases.
-- **Full tests** means that, in addition to the basic unit tests, we also run the complete end-to-end VM test suite battery defined in the [checks/](./checks) directory. Caligula is expected to fully work on this platform.
-
-#### Platform notes
-
-- In theory, Linux for non-x86_64 does work, and people have used it successfully. However, we are not making any guarantees right now. It is in the works, though -- see tracking issues for [aarch64 e2e tests](https://github.com/ifd3f/caligula/issues/220) and [riscv64 support](https://github.com/ifd3f/caligula/issues/221).
-- MacOS has a couple of known bugs and support for it is very limited. A big barrier is that setting up end-to-end testing for it is hard (see [tracking issue](https://github.com/ifd3f/caligula/issues/219)), and [automated escalation being broken is a known issue](https://github.com/ifd3f/caligula/issues/125). Help would be appreciated here!
-- We plan on supporting [Windows](https://github.com/ifd3f/caligula/issues/2) and [BSDs](https://github.com/ifd3f/caligula/issues/3) Eventually™.
-- If you would like support for other OSes and architectures not already mentioned, please file an issue!
+flashburn targets **Linux**. The macOS code paths, the Nix flake and the AUR
+packaging are inherited from Caligula and are currently neither maintained nor
+tested in this fork.
 
 ## FAQ
+
+_This FAQ is taken from the original Caligula README and is written in the
+voice of its author, Astrid Yu. It has only been adapted where the command
+name appears._
 
 ### Why did you make this?
 
@@ -197,12 +181,12 @@ At this point, it's probably a good idea to verify that the disk was written cor
 
 While `dd` is nice for scripting, after doing this process manually hundreds of times with hundreds of files and tens of drives, why don't you try using a simpler, more user-friendly process?
 
-#### How most people use `caligula` to write ISOs to a USB drive or SD card
+#### How most people use `flashburn` to write ISOs to a USB drive or SD card
 
 Typically, you would run
 
 ```
-$ caligula burn some-image-file.iso.gz
+$ flashburn burn some-image-file.iso.gz
 ```
 
 and follow prompts in the terminal to allow the computer to fill in the blanks. In general, computers are good at filling in blanks. In fact, that was a big part of why we invented them.

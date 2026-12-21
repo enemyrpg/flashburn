@@ -50,7 +50,7 @@ pub struct HerderDaemonArgs {
 }
 
 fn main() {
-    let args: Args = match std::env::var("_CALIGULA_CONFIGURE_CLAP_FOR_README") {
+    let args: Args = match std::env::var("_FLASHBURN_CONFIGURE_CLAP_FOR_README") {
         Ok(var) if var == "1" => parse_args_for_readme_generation(),
         _ => Args::parse(),
     };

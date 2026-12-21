@@ -16,7 +16,7 @@ macro_rules! generate {
             display: $display:expr,
         })*
     } => {
-        /// A hashing algorithm supported by Caligula.
+        /// A hashing algorithm supported by Flashburn.
         ///
         /// [`Ord`] is implemented in order by security. Lower-security algorithms are
         /// less than higher-security algorithms.
