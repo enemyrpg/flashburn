@@ -73,5 +73,8 @@ Forked from Caligula 0.5.0-rc.2. Compared with it:
 
 - The Nix flake, the NixOS VM checks and the Nix-based packaging. The
   Docker-based AUR packaging scripts are kept, renamed, and untested.
-- The unused `nix` dependency. `format-bytes` is now only pulled in on macOS,
-  where the inherited (unsupported) code uses it.
+- The macOS code inherited from Caligula: the Objective-C disk enumeration
+  and its build script, the `osascript` escalation, the `diskutil` unmount
+  step and the macOS branches of the device and I/O code.
+- The unused `nix` dependency, and `format-bytes`, `bindgen` and `cc`, which
+  only the macOS code used.

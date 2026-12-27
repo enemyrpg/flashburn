@@ -527,8 +527,8 @@ flashburn package yet.
 
 ### Platform support
 
-flashburn supports **Linux only**. The macOS code that is still in the source
-tree is inherited from Caligula and is neither built nor tested.
+flashburn supports **Linux only**. Caligula's macOS support has been removed
+from the source tree.
 
 ## Relationship to Caligula
 
@@ -536,7 +536,7 @@ flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula) by Astrid
 Yu, taken from Caligula's `main` branch at 0.5.0-rc.2 in December 2026. The
 engine that decompresses, writes and verifies images is Caligula's, and so is
 the `burn` command. flashburn adds the single-screen wizard and its `sudo`
-password dialog, and supports Linux only; [CHANGELOG.md](./CHANGELOG.md) lists
+password dialog, and drops macOS support; [CHANGELOG.md](./CHANGELOG.md) lists
 the differences in full.
 
 Credit for the original tool goes to its author and contributors. flashburn is

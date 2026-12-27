@@ -1,7 +1,7 @@
 ---
 name: Bug report
 about: Create a report to help us improve
-title: oopsie woopsie! please put an informative title here!
+title: ''
 labels: bug
 assignees: ''
 
@@ -21,10 +21,10 @@ Steps to reproduce the behavior:
 A clear and concise description of what you expected to happen.
 
 ### Log files
-Please upload log files, and optionally a coredump, to aid in debugging the issue.
+Please attach the log file, and optionally a coredump, to aid in debugging the issue. When a write fails, flashburn prints the path of its log file.
 
 ## How did you install `flashburn`?
-e.g. release binary, AUR, built from source
+e.g. built from source (which commit?), a package
 
 ## Additional context
 Add any other context about the problem here.

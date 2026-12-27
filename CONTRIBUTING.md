@@ -99,6 +99,7 @@ Then merge the branch into `main` with a merge commit, as for any larger change.
 
 - **Merge, never rebase or squash.** A merge commit records which upstream commit flashburn is up to date with, so the next merge only has to deal with what is new. Rebasing or squashing loses that and brings the same conflicts back every time.
 - Expect conflicts where flashburn has changed inherited code: `src/main.rs`, `src/facade/` and `src/tui/simple_ui/`, as well as `Cargo.toml`, `Cargo.lock` and `README.md`.
-- Upstream changes to files flashburn has deleted (the Nix flake and checks, the macOS CI, the README images) show up as modify/delete conflicts. Keep them deleted with `git rm <path>`.
+- Upstream changes to files flashburn has deleted show up as modify/delete conflicts. Keep them deleted with `git rm <path>`. This applies to the Nix flake and checks, the macOS CI, the README images, and the macOS code: `native/darwin/`, `build.rs`, `src/native.rs` and `src/facade/escalation/darwin.rs`.
+- flashburn has also removed the `#[cfg(target_os = "macos")]` branches from files it shares with Caligula (`src/util/device.rs`, `src/util/legacy_io/`, `src/herder_daemon/writer_process.rs`, `src/facade/escalation/mod.rs`) and the macOS-only dependencies from `Cargo.toml`. If a merge brings macOS branches or dependencies back, remove them again; the `#[cfg(target_os = "linux")]` attributes are kept on purpose so these files stay close to upstream.
 - Upstream uses the name `caligula` throughout. After a merge, search for new occurrences in code, messages and file names that should say `flashburn`.
 - Try the wizard and `flashburn burn` against a scratch file (see above) before merging to `main`, and note the upstream commit or version in `CHANGELOG.md`.
