@@ -54,7 +54,7 @@ You may merge the PR once you have the sign-off of a maintainer ([@enemyrpg](htt
 
 Other suggestions:
 - Update the README.md with details of changes to the user-facing interface. This includes new (non-private) environment variables, useful file locations, CLI flags, and new behaviors.
-- Feel free to refactor code, within reason. This project was hacked together in a week, and then several features were hacked on over the following month, and more features were slowly added over the next year, so there are lots of parts of the code that could use some de-crufting.
+- Feel free to refactor code, within reason. Keep in mind that changes to code shared with Caligula make later merges from upstream harder (see [Keeping up with Caligula](#keeping-up-with-caligula)); a fix that also applies to Caligula is best proposed there as well.
 
 ## Branching and release methodology
 
@@ -68,4 +68,37 @@ Releases are done periodically (though not necessarily with every PR).
 
 flashburn uses a combination of both.
 - Small changes (<200 LoC-ish or less) generally get squashed.
-- I prefer to merge larger changes because it's good to track the development history of those changes.
+- Larger changes are merged, because it's good to keep their development history.
+
+## Keeping up with Caligula
+
+flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula) and shares its history, so upstream changes are brought in with ordinary merges. This is a maintainer task.
+
+One-time setup of the `upstream` remote, fetch-only and without Caligula's `v0.x` tags (flashburn has its own version numbers):
+
+```sh
+git remote add upstream https://github.com/ifd3f/caligula.git
+git remote set-url --push upstream DISABLED
+git config remote.upstream.tagOpt --no-tags
+```
+
+To see what upstream has added, and to merge it:
+
+```sh
+git fetch upstream --no-tags
+git log --oneline --no-merges main..upstream/main
+
+git switch -c sync-caligula main
+git merge upstream/main
+# resolve conflicts, then:
+cargo test
+cargo clippy --all-targets
+```
+
+Then merge the branch into `main` with a merge commit, as for any larger change.
+
+- **Merge, never rebase or squash.** A merge commit records which upstream commit flashburn is up to date with, so the next merge only has to deal with what is new. Rebasing or squashing loses that and brings the same conflicts back every time.
+- Expect conflicts where flashburn has changed inherited code: `src/main.rs`, `src/facade/` and `src/tui/simple_ui/`, as well as `Cargo.toml`, `Cargo.lock` and `README.md`.
+- Upstream changes to files flashburn has deleted (the Nix flake and checks, the macOS CI, the README images) show up as modify/delete conflicts. Keep them deleted with `git rm <path>`.
+- Upstream uses the name `caligula` throughout. After a merge, search for new occurrences in code, messages and file names that should say `flashburn`.
+- Try the wizard and `flashburn burn` against a scratch file (see above) before merging to `main`, and note the upstream commit or version in `CHANGELOG.md`.

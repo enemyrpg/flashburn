@@ -4,10 +4,8 @@ _flashburn_ is a user-friendly, lightweight terminal tool for writing disk
 images to USB sticks and SD cards. Run it, pick an image, pick a drive, press
 Burn, and watch it write and verify.
 
-> **flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula)** by
-> Astrid Yu, and is distributed under the same GPL-3.0 licence. All credit for
-> the original tool goes to its author and contributors. Please do not report
-> flashburn problems to the Caligula project.
+> flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula) by
+> Astrid Yu; see [Relationship to Caligula](#relationship-to-caligula).
 
 **Linux is the only supported platform.**
 
@@ -36,8 +34,9 @@ Choosing an image moves you on to Drive, and choosing a drive to Options, but
 you can visit the sections in any order with `Tab` or by clicking a card.
 Burn is a dim outline until all three are in order; pressing it anyway
 tells you what is missing and takes you there. Once everything is in place it
-turns into a solid block whose edges follow the cards' border lines. During a write it becomes a box showing the
-progress, and ends green with "Done" or red with "Failed".
+turns into a solid block whose edges follow the cards' border lines. During a
+write it becomes a box showing the progress, and ends green with "Done" or red
+with "Failed".
 
 The screens below are what flashburn draws, as plain text. The folder and the
 drives are examples, and what plain text cannot show is described underneath.
@@ -295,9 +294,9 @@ in the pop-up never does this.
 ```
 
 flashburn writes the image and then reads the drive back to verify it. When it
-says Done, press `q` to quit. Pressing `q` while a write
-is running asks first, because stopping leaves the drive half written. A
-failure is shown in red with the reason and the path of the log file.
+says Done, press `q` to quit. Pressing `q` while a write is running asks
+first, because stopping leaves the drive half written. A failure is shown in
+red with the reason and the path of the log file.
 
 ### Narrow terminals
 
@@ -435,10 +434,10 @@ decompressed contents.
 
 ## Scripting with `flashburn burn`
 
-`flashburn burn IMAGE` is the prompt-based interface inherited from Caligula.
-It asks its questions one at a time on the normal terminal screen, and every
-question can be answered up front with an option, which makes it suitable for
-scripts. It behaves exactly as it does in Caligula.
+`flashburn burn IMAGE` is the prompt-based interface. It asks its questions
+one at a time on the normal terminal screen, and every question can be
+answered up front with an option, which makes it suitable for scripts. It is
+inherited from Caligula and behaves exactly as `caligula burn` does.
 
 ```sh
 flashburn burn image.iso.gz                                 # ask about everything
@@ -494,21 +493,22 @@ Use `flashburn burn` for prompts and scripting.
 
 - **A single-screen wizard** with keyboard and mouse support, in your
   terminal's own colours
-- **Listing attached disks** as they come and go, with their size and model
-- **Decompressing** your input file for a variety of formats, including gz,
-  bz2, xz, lz4 and zst
-- **Validating your input file against a hash before burning**, found
-  automatically when there is a hash file next to the image, with support for
-  md5, sha1, sha256, and more
-- **Running sudo/doas/su** if you forgot to run as `root` earlier
+- **Listing attached drives** as they come and go, with their size and model
+- **Decompressing** the image while writing: gz, bz2, xz, lz4 and zst
+- **Checking the image against a hash before burning**, found automatically
+  when there is a hash file next to the image: md5, sha1, sha224, sha256,
+  sha384 and sha512
+- **Becoming root when needed** with `sudo` (asked for inside the wizard),
+  `doas`, `run0` or `su`
 - **A confirmation step that is hard to trigger by accident**
-- **Verifying your disk after writing** to make sure it was written correctly
-- **Graphs** that show you how fast you're writing
+- **Verifying the drive after writing** to make sure it was written correctly
+- **A speed graph** while writing and verifying
 
 ## How to install
 
-flashburn is not packaged anywhere yet. Build it from source with a recent
-stable Rust toolchain:
+flashburn is not packaged anywhere yet. Build it from source; you need a
+stable Rust toolchain with support for the 2024 edition (Rust 1.85 or newer)
+and a C compiler:
 
 ```sh
 git clone https://github.com/enemyrpg/flashburn
@@ -517,150 +517,31 @@ cargo build --release
 # the binary is at target/release/flashburn
 ```
 
-### Platform support
-
-flashburn supports **Linux only**. The macOS code paths are inherited from
-Caligula and are neither built nor tested in this fork.
+Copy the binary to a directory on your `PATH`, for example
+`~/.local/bin`. Start it as your normal user; it asks for root itself when the
+drive requires it (see [Root access](#root-access)).
 
 The scripts for building an Arch Linux (AUR) package live in
-[packaging/aur](./packaging/aur). They are adapted from Caligula and have not
-been used to publish a flashburn package yet.
+[packaging/aur](./packaging/aur). They have not been used to publish a
+flashburn package yet.
 
-See [CHANGELOG.md](./CHANGELOG.md) for what flashburn adds to Caligula.
+### Platform support
 
-## FAQ
+flashburn supports **Linux only**. The macOS code that is still in the source
+tree is inherited from Caligula and is neither built nor tested.
 
-_This FAQ is taken from the original Caligula README and is written in the
-voice of its author, Astrid Yu. It has only been adapted where the command
-name appears._
+## Relationship to Caligula
 
-### Why did you make this?
+flashburn is a fork of [Caligula](https://github.com/ifd3f/caligula) by Astrid
+Yu, taken from Caligula's `main` branch at 0.5.0-rc.2 in December 2026. The
+engine that decompresses, writes and verifies images is Caligula's, and so is
+the `burn` command. flashburn adds the single-screen wizard and its `sudo`
+password dialog, and supports Linux only; [CHANGELOG.md](./CHANGELOG.md) lists
+the differences in full.
 
-Because I had to image one too many USB drives and wanted a nice, user-friendly `dd` alternative that wasn't ~~90~~ ~~95~~ **413 MB.**
+Credit for the original tool goes to its author and contributors. flashburn is
+a separate project, so please report flashburn problems
+[here](https://github.com/enemyrpg/flashburn/issues) and not to Caligula.
 
-No really. A certain other tool doing the same exact thing has ballooned to 413 MB now.
-
-```
-% unzip balenaEtcher-linux-x64-2.1.4.zip
-% du -sh balenaEtcher-linux-x64
-413M	balenaEtcher-linux-x64
-```
-
-### Why is it called "Caligula"?
-
-There used to be a tool called Nero Burning ROM, so I chose another crazy Roman emperor to name this software after. It's a very uncreative name. I was originally planning on changing it later, but it's stuck.
-
-### Why is `dd` not good enough for you? Do you not know how to use it?
-
-I know how `dd` works. In fact, to prove it, I have written a tutorial on it here, without using any AI.
-
-#### How most people use `dd` to write ISOs to a USB drive or SD card
-
-First, take a hash of your file, just to make sure that it didn't get corrupted in transit or bitrotted while living on your disk, because that happens occasionally. Most people forget to do this step, or are too lazy to. Most tutorials neglect to mention this step as well.
-
-```sh
-$ sha256sum some-image-file.iso.gz
-```
-
-After you have verified that the hashes match, you can finally unzip your file, if it came zipped.
-
-```sh
-$ gunzip some-image-file.iso.gz
-```
-
-Once that's done, you can finally start typing out your `dd` command. Using `bs=4M` because someone online recommended it and you forgot why, you type:
-
-```sh
-$ dd bs=4M if=some-image-file.iso of=/dev/
-```
-
-You get to this point in typing it out before realizing you forgot to consult `lsblk`!
-
-```sh
-$ lsblk
-```
-
-```
-NAME        MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS
-sda           8:0    0   1.8T  0 disk
-└─sda1        8:1    0   1.8T  0 part
-sdb           8:16   1   3.6G  0 disk
-└─sdb1        8:17   1   3.6G  0 part
-sdc           8:32   1    60G  0 disk
-nvme0n1     259:0    0 931.5G  0 disk
-├─nvme0n1p1 259:1    0   550M  0 part /boot
-└─nvme0n1p2 259:2    0   931G  0 part
-```
-
-You probably want the disk here either called **sdc.** Make sure you _don't confuse it with any of the other disks plugged into your computer, removable or otherwise._ That would be bad, because you might overwrite important data.
-
-```sh
-$ dd bs=4M if=some-image-file.iso of=/dev/sdc
-```
-
-Pause here _one more time,_ cross referencing what you typed in with the output of `lsblk`, to _double-confirm_ that you are indeed typing in the **correct disk** and not the **wrong disk** so that you don't **nuke any important disks storing important data such as your /home or your OS.**
-
-Then, open a new terminal and type
-
-```sh
-$ lsblk
-```
-
-again to **triple-confirm** that you are indeed typing in the **correct disk** and not the **wrong disk** so that you don't **nuke any important disks storing important data such as your /home or your OS.** Doing so would **really ruin your day.**
-
-Once you have **quadruple-confirmed** that you are indeed typing in the **correct disk** and not the **wrong disk** so that you don't **nuke any important disks storing important data such as your /home or your OS**, you can hit the enter key and finally actually run `dd`.
-
-```
-dd: failed to open '/dev/sdc': Permission denied
-```
-
-Of course, you probably forgot to type sudo. Make sure you do that.
-
-```sh
-$ sudo dd bs=4M if=some-image-file.iso of=/dev/sdc
-```
-
-By default, `dd` does not have any output. If you want to see the progress, you will need to cancel the command and add `status=progress` on.
-
-```sh
-^C^C^C
-$ sudo dd bs=4M if=some-image-file.iso of=/dev/sdc status=progress
-2684354560 bytes (2.7 GB, 2.5 GiB) copied, 1 s, 2.7 GB/s
-```
-
-Now, it's finally written!
-
-At this point, it's probably a good idea to verify that the disk was written correctly. I personally don't know the command to do that. Do you know the command to do that? If you ask most pro sysadmins this, could they name the command? If you look at any tutorial online, do they list the command? **The answer to all of these is no, because nobody bothers to do this.**
-
-While `dd` is nice for scripting, after doing this process manually hundreds of times with hundreds of files and tens of drives, why don't you try using a simpler, more user-friendly process?
-
-#### How most people use `flashburn` to write ISOs to a USB drive or SD card
-
-Typically, you would run
-
-```
-$ flashburn burn some-image-file.iso.gz
-```
-
-and follow prompts in the terminal to allow the computer to fill in the blanks. In general, computers are good at filling in blanks. In fact, that was a big part of why we invented them.
-
-### Why Rust?
-
-Because it's 🚀🚀🚀 BLAZING FAST 🚀🚀🚀 and 💾💾💾 MEMORY SAFE 💾💾💾 and 🦀🦀🦀 CRAB 🦀🦀🦀
-
-On a serious note, I just like the language.
-
-### Why so many other dependencies?
-
-To be fair, Rust doesn't have a very comprehensive standard library, and I only use one or two functions in most of those dependencies. Thanks to dead code elimination, inlining, and other optimizations, they don't end up contributing much to the overall binary size.
-
-### Why do you have to type in `burn`? Will you add other subcommands later?
-
-_(In flashburn you no longer have to: running it without a subcommand opens the
-wizard. The answer below is the original author's.)_
-
-Yes. I Eventually™ plan on adding other capabilities, like [Windows install disk support](https://github.com/ifd3f/caligula/issues/14) and [secure disk erasure](https://github.com/ifd3f/caligula/issues/195), and those will end up in their own subcommands.
-
-### Why does it take so long for new things to be added?
-
-I have a full-time job that is not working on Caligula. If you would like to help with this problem, [contributions are appreciated](./CONTRIBUTING.md).
+Like Caligula, flashburn is licensed under the [GPL-3.0](./LICENSE).
+Contributions are welcome; see [CONTRIBUTING.md](./CONTRIBUTING.md).
