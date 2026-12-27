@@ -19,82 +19,6 @@ pub fn enumerate_devices() -> impl Iterator<Item = WriteTarget> {
         .filter_map(|d| WriteTarget::try_from(d.path().as_ref()).ok())
 }
 
-#[cfg(target_os = "macos")]
-pub fn enumerate_devices() -> impl Iterator<Item = WriteTarget> {
-    use std::{
-        ffi::{CStr, OsString},
-        os::unix::prelude::OsStrExt,
-    };
-
-    use libc::{c_void, free};
-
-    use crate::native::{self, enumerate_disks};
-
-    let mut out = Vec::new();
-
-    unsafe {
-        let list = enumerate_disks();
-
-        for i in 0..list.n {
-            let d = *list.disks.offset(i as isize);
-            let bsdname = OsStr::from_bytes(CStr::from_ptr(d.bsdname).to_bytes());
-            let mut rawdevname = OsString::from("r");
-            rawdevname.push(bsdname);
-            let devnode = Path::new("/dev").join(rawdevname);
-            let bsdname = bsdname.to_string_lossy().into();
-            free(d.bsdname as *mut c_void);
-
-            let model = Model(if d.model.is_null() {
-                None
-            } else {
-                Some(
-                    CStr::from_ptr(d.model)
-                        .to_string_lossy()
-                        .into_owned()
-                        .to_string(),
-                )
-            });
-            free(d.model as *mut c_void);
-
-            let size = TargetSize(if d.size_is_known != 0 {
-                Some(ByteSize::b(d.size))
-            } else {
-                None
-            });
-
-            let removable = match d.is_removable {
-                0 => Removable::No,
-                1 => Removable::Yes,
-                _ => Removable::Unknown,
-            };
-
-            let target_type = match d.dev_type {
-                native::DEV_TYPE_DISK => Type::Disk,
-                native::DEV_TYPE_PARTITION => Type::Partition,
-                _ => Type::File,
-            };
-
-            let block_size = BlockSize(Some(ByteSize::b(d.block_size)));
-
-            out.push(WriteTarget {
-                name: bsdname,
-                devnode,
-                size,
-                model,
-                removable,
-                target_type,
-                block_size,
-            })
-        }
-
-        free(list.disks as *mut c_void);
-    }
-
-    out.sort();
-
-    out.into_iter()
-}
-
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct WriteTarget {
     /// A user-friendly name for the disk (i.e. sda, nvme0n1, disk1s4)
@@ -108,27 +32,6 @@ pub struct WriteTarget {
 }
 
 impl WriteTarget {
-    #[cfg(target_os = "macos")]
-    fn from_dev_name(name: &OsStr) -> Result<Self, DeviceParseError> {
-        use std::os::unix::prelude::OsStrExt;
-
-        use format_bytes::format_bytes;
-
-        // I don't want to write more Objective C. Oh god. Please no.
-        let devices: Vec<WriteTarget> = enumerate_devices().collect();
-        let expected_if_direct_node = format_bytes!(b"/dev/{}", name.as_bytes());
-        let expected_if_raw_node = format_bytes!(b"/dev/r{}", name.as_bytes());
-
-        if let Some(found) = devices.into_iter().find(|t| {
-            let bytes = t.devnode.as_os_str().as_bytes();
-            bytes == expected_if_direct_node || bytes == expected_if_raw_node
-        }) {
-            Ok(found)
-        } else {
-            Err(DeviceParseError::NotFound)
-        }
-    }
-
     #[cfg(target_os = "linux")]
     fn from_dev_name(name: &OsStr) -> Result<Self, DeviceParseError> {
         use std::fs::read_to_string;
@@ -226,13 +129,6 @@ impl TryFrom<&Path> for WriteTarget {
     fn try_from(value: &Path) -> Result<Self, Self::Error> {
         #[cfg(target_os = "linux")]
         if (value.starts_with("/sys/class/block") || value.starts_with("/dev"))
-            && let Some(n) = value.file_name()
-        {
-            return Self::from_dev_name(n);
-        }
-
-        #[cfg(target_os = "macos")]
-        if value.starts_with("/dev")
             && let Some(n) = value.file_name()
         {
             return Self::from_dev_name(n);

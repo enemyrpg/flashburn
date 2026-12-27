@@ -16,7 +16,6 @@ mod facade;
 mod herder_api;
 mod herder_daemon;
 mod logging;
-mod native;
 mod tui;
 mod util;
 

@@ -1,7 +1,5 @@
 #![allow(unused)]
 pub mod askpass;
-#[cfg(target_os = "macos")]
-mod darwin;
 mod unix;
 
 use std::process::Stdio;
@@ -15,10 +13,6 @@ pub enum EscalationError {
 
     #[error("Could not become root! Searched for sudo, doas, su")]
     UnixNotDetected,
-
-    #[cfg(target_os = "macos")]
-    #[error("User failed to confirm")]
-    MacOSDenial,
 }
 
 /// How to become root.
@@ -49,12 +43,5 @@ pub async fn run_escalate(
         };
         modify(&mut cmd);
         cmd.spawn().map_err(EscalationError::SpawnFailure)
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        use self::darwin::wrap_osascript_escalation;
-
-        wrap_osascript_escalation(cmd, modify).await
     }
 }

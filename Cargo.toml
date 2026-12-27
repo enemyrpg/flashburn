@@ -93,17 +93,6 @@ split-debuginfo = "packed"
 strip = "debuginfo"
 debug = true
 
-[target.aarch64-apple-darwin.dependencies]
-libc = "0.2.177"
-
-# Only the macOS disk enumeration uses this.
-[target.'cfg(target_os = "macos")'.dependencies]
-format-bytes = "0.3.0"
-
-[build-dependencies]
-bindgen = "0.72.1"
-cc = "1.2.41"
-
 [package.metadata.deb]
 maintainer = "Astrid Yu <astrid@astrid.tech>"
 copyright = "2025, Astrid Yu <astrid@astrid.tech>"

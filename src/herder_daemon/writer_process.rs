@@ -5,8 +5,7 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek},
-    process::{Command, Stdio},
+    io::{self, Seek},
     rc::Rc,
 };
 
@@ -15,7 +14,7 @@ use tracing_unwrap::ResultExt;
 
 use crate::{
     herder_api::{
-        error::{CommandError, DiskError, InputFileError, IoError, UnmountError},
+        error::{DiskError, InputFileError, IoError},
         write_verify::*,
     },
     util::{
@@ -149,9 +148,6 @@ fn run(
 }
 
 fn initialize(args: &WVAction) -> Result<(File, u64, SyncDataFile), WVError> {
-    if cfg!(target_os = "macos") && args.target_type == device::Type::Disk {
-        run_diskutil_umount(args).map_err(UnmountError::Diskutil)?;
-    }
     info!("Opening file {}", args.src.to_string_lossy());
     let mut file = File::open(&args.src).unwrap_or_log();
     let size = file
@@ -174,49 +170,4 @@ fn initialize(args: &WVAction) -> Result<(File, u64, SyncDataFile), WVError> {
         }
     });
     Ok((file, size, disk))
-}
-
-/// Raw routine to execute `diskutil unmountdisk` on MacOS.
-fn run_diskutil_umount(args: &WVAction) -> Result<(), CommandError> {
-    let mut command = Command::new("diskutil");
-    command
-        .arg("unmountdisk")
-        .arg(&args.dest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    info!(?command, "spawning process to unmount disk");
-    let mut child = command
-        .spawn()
-        .map_err(|e| CommandError::Process(e.into()))?;
-
-    debug!("successfully ran diskutil, waiting on child process");
-    let exit = child.wait().map_err(|e| CommandError::Process(e.into()))?;
-
-    let mut stderr = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .map_err(|e| CommandError::Comm(e.into()))?;
-    let mut stdout = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .map_err(|e| CommandError::Comm(e.into()))?;
-
-    debug!(?exit, ?stderr, "child exited");
-
-    if !exit.success() {
-        return Err(CommandError::NonzeroExit {
-            exit: exit.code(),
-            stderr,
-            stdout,
-        });
-    }
-
-    Ok(())
 }
