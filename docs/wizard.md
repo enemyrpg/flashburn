@@ -84,34 +84,7 @@ With **ask** or **always**, flashburn uses `sudo` and stays on its own screen.
 If `sudo` needs no password (it is configured that way, or you authenticated a
 moment ago) the write simply starts. Otherwise a pop-up asks for it:
 
-```
- flashburn 0.1.0                                                                    Ctrl+C quit
-────────────────────────────────────────────────────────────────────────────────────────────────
-╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
-│ debian-13.2.0-amd64-net… │ │ Options                   the defaults are fine for most images │
-│ 65.5 KB · ISO · SHA-256  │ │ > Compression          auto   none   gz   bz2   xz   lz4   zst  │
-╰──────────────────────────╯ │   auto goes by the file name: not compressed.                   │
-╭ 2  DRIVE ───────────── ✓ ╮ │                                                                 │
-│ SanDisk Ultra Fit · /de… │ │   Checksum                            SHA-256 07dcb6d1…ea9b2163 │
-│ 31.1 GB · remova╭ Administrator password ──────────────────────────────────╮hange or clear.  │
-╰─────────────────│                                                          │                 │
-╭ 3  OPTIONS ─────│ sudo needs your password to write to /dev/sdb.           │      SHA256SUMS │
-│ Defaults        │                                                          │hecksum.         │
-│ SHA-256 from SHA│ Password: •••••••••                                      │                 │
-╰─────────────────│                                                          │ always   never  │
-                  │                                                          │ the drive.      │
-                  │ Enter continue    Esc cancel, nothing is written         │                 │
-                  ╰──────────────────────────────────────────────────────────╯                 │
-                             │                                                                 │
-                             │                                                                 │
-                             │                                                                 │
-                             │                                                                 │
-▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖ │                                                                 │
-▐          Burn ↵          ▌ │                                                                 │
-▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
-                             ╰─────────────────────────────────────────────────────────────────╯
- Enter continue   Esc cancel
-```
+![The password pop-up, with the typed password shown as bullets](images/password.png)
 
 What you type is shown as bullets. A wrong password says so and lets you try
 again, as often as `sudo` allows; Esc cancels with nothing written. The
@@ -150,28 +123,7 @@ in red with the reason and the path of the log file.
 
 Below 80 by 22 the sidebar shrinks to one line per card above the panel:
 
-```
- flashburn 0.1.0                                ? help   q quit
-────────────────────────────────────────────────────────────────
- ● 1  IMAGE  Choose an image · /home/user/Downloads
- ○ 2  DRIVE  Not selected · Looking for drives…
- ○ 3  OPTIONS  Defaults · Checksum, compression, root
-│                             Burn                             │
-╭──────────────────────────────────────────────────────────────╮
-│ Image                                                6 items │
-│ ╭──────────────────────────────────────────────────────────╮ │
-│ │ /home/user/Downloads          / to filter or type a path │ │
-│ ╰──────────────────────────────────────────────────────────╯ │
-│  ../                                              folder     │
-│  Documents/                                       folder     │
-│  old-images/                                      folder     │
-│ ▌debian-13.2.0-amd64-netinst.iso          65.5 KB ISO image  │
-│ ──────────────────────────────────────────────────────────── │
-│ ✓ ISO image, 65.5 KB, not compressed                         │
-│ ✓ SHA-256 found in SHA256SUMS, verified before writing       │
-╰──────────────────────────────────────────────────────────────╯
- ↑↓ move   Enter open/select   Bksp up   / filter/path
-```
+<img src="images/narrow.png" width="612" alt="The Image section in a narrow terminal, with one line per card above the panel">
 
 Below 60 by 20 flashburn only says that the terminal is too small, and picks
 up where it was when you enlarge it.
@@ -204,34 +156,7 @@ up where it was when you enlarge it.
 | Click Erase and burn | The first click only focuses it; the second one burns |
 | Wheel | Scroll a list |
 
-```
- flashburn 0.1.0                                                                ? help   q quit
-────────────────────────────────────────────────────────────────────────────────────────────────
-╭ 1  IMAGE ───────────── ✓ ╮ ╭─────────────────────────────────────────────────────────────────╮
-│ debian-13.2.0-amd6╭ Help ────────────────────────────────────────────────╮ne for most images │
-│ 65.5 KB · ISO · SH│ Keyboard                                             │   xz   lz4   zst  │
-╰───────────────────│ Tab  Shift+Tab  next / previous section              │                   │
-╭ 2  DRIVE ─────────│ 1  2  3         Image, Drive, Options                │                   │
-│ SanDisk Ultra Fit │ ↑ ↓  k j        move                                 │ 07dcb6d1…ea9b2163 │
-│ 31.1 GB · removabl│ Enter           open, select, press                  │ change or clear.  │
-╰───────────────────│ ← →  Space      change an option                     │                   │
-╭ 3  OPTIONS ───────│ Esc  Backspace  back / up a directory                │        SHA256SUMS │
-│ Defaults          │ /   .           filter or type a path / hidden files │ checksum.         │
-│ SHA-256 from SHA25│ a               show internal drives too             │                   │
-╰───────────────────│ b               burn (asks first)                    │   always   never  │
-                    │ ?  F1           help (F1 while typing)               │to the drive.      │
-                    │ q  Ctrl+C       quit (Ctrl+C while typing)           │                   │
-                    │ Mouse                                                │                   │
-                    │ Click           select, focus, press                 │                   │
-                    │ Second click    open or choose the selected row      │                   │
-                    │ Erase and burn  click twice to burn                  │                   │
-                    │ Wheel           scroll a list                        │                   │
-▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄╰──────────────────────────────────────────────────────╯                   │
-▐          Burn ↵          ▌ │                                                                 │
-▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘ │                                                                 │
-                             ╰─────────────────────────────────────────────────────────────────╯
- any key closes help
-```
+![The help pop-up, listing keys and mouse actions](images/help.png)
 
 ## Colours
 

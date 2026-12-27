@@ -3383,18 +3383,18 @@ fn event_loop_reports_terminal_errors() {
 
 // ----------------------------------------------------------------- Docs ---
 
-/// Prints the wizard's screens as plain text, for pasting into
-/// `docs/wizard.md`:
+/// Prints the wizard's screens as plain text, for checking the
+/// pictures in `docs/images/` against:
 ///
 /// ```sh
-/// cargo test print_screens_for_readme -- --ignored --nocapture
+/// cargo test print_screens_for_docs -- --ignored --nocapture
 /// ```
 ///
 /// The folder and the drives are made up; everything else is exactly what
 /// the wizard draws.
 #[test]
 #[ignore = "prints documentation material, checks nothing"]
-fn print_screens_for_readme() {
+fn print_screens_for_docs() {
     let dir = TempDir::populated();
     for name in ["alpha", "Zeta"] {
         fs::remove_dir_all(dir.path().join(name)).unwrap();

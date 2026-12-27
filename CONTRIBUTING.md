@@ -36,16 +36,16 @@ variables that release builds ignore:
   capture and raw mode all off).
 
 The wizard's screens are pure functions of its state and are tested against
-ratatui's `TestBackend` in `src/tui/wizard/tests.rs`. The plain-text screens
-in `docs/wizard.md` come from one of those tests:
+ratatui's `TestBackend` in `src/tui/wizard/tests.rs`. The pictures in
+`docs/images/` are drawn from that state too, with made-up files, drives and
+speeds. Never use pictures that show a real user name, host name or drive.
+
+One of the tests prints the same kind of screens as plain text, which helps to
+see whether the pictures are out of date:
 
 ```sh
-cargo test print_screens_for_readme -- --ignored --nocapture
+cargo test print_screens_for_docs -- --ignored --nocapture
 ```
-
-The pictures in `docs/images/` show the same screens in colour, also drawn from
-the wizard's state with made-up files, drives and speeds. Never use pictures
-that show a real user name, host name or drive.
 
 After changing `--help` output, run `scripts/regenerate_readme.py
 target/debug/flashburn` from the repository root.
