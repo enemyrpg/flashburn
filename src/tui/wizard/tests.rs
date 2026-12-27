@@ -3383,7 +3383,8 @@ fn event_loop_reports_terminal_errors() {
 
 // ----------------------------------------------------------------- Docs ---
 
-/// Prints the wizard's screens as plain text, for pasting into the README:
+/// Prints the wizard's screens as plain text, for pasting into
+/// `docs/wizard.md`:
 ///
 /// ```sh
 /// cargo test print_screens_for_readme -- --ignored --nocapture

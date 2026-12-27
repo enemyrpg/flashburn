@@ -37,11 +37,15 @@ variables that release builds ignore:
 
 The wizard's screens are pure functions of its state and are tested against
 ratatui's `TestBackend` in `src/tui/wizard/tests.rs`. The plain-text screens
-in the README come from one of those tests:
+in `docs/wizard.md` come from one of those tests:
 
 ```sh
 cargo test print_screens_for_readme -- --ignored --nocapture
 ```
+
+The pictures in `docs/images/` show the same screens in colour, also drawn from
+the wizard's state with made-up files, drives and speeds. Never use pictures
+that show a real user name, host name or drive.
 
 After changing `--help` output, run `scripts/regenerate_readme.py
 target/debug/flashburn` from the repository root.
@@ -53,7 +57,7 @@ Once you've made your changes and have submitted your PR, **please try to ensure
 You may merge the PR once you have the sign-off of a maintainer ([@enemyrpg](https://github.com/enemyrpg)), or if you do not have permission to do that, you may request the reviewer to merge it for you.
 
 Other suggestions:
-- Update the README.md with details of changes to the user-facing interface. This includes new (non-private) environment variables, useful file locations, CLI flags, and new behaviors.
+- Update the README.md, and docs/wizard.md for the wizard, with details of changes to the user-facing interface. This includes new (non-private) environment variables, useful file locations, CLI flags, and new behaviors.
 - Feel free to refactor code, within reason. Keep in mind that changes to code shared with Caligula make later merges from upstream harder (see [Keeping up with Caligula](#keeping-up-with-caligula)); a fix that also applies to Caligula is best proposed there as well.
 
 ## Branching and release methodology
@@ -99,7 +103,7 @@ Then merge the branch into `main` with a merge commit, as for any larger change.
 
 - **Merge, never rebase or squash.** A merge commit records which upstream commit flashburn is up to date with, so the next merge only has to deal with what is new. Rebasing or squashing loses that and brings the same conflicts back every time.
 - Expect conflicts where flashburn has changed inherited code: `src/main.rs`, `src/facade/` and `src/tui/simple_ui/`, as well as `Cargo.toml`, `Cargo.lock` and `README.md`.
-- Upstream changes to files flashburn has deleted show up as modify/delete conflicts. Keep them deleted with `git rm <path>`. This applies to the Nix flake and checks, the macOS CI, the README images, and the macOS code: `native/darwin/`, `build.rs`, `src/native.rs` and `src/facade/escalation/darwin.rs`.
+- Upstream changes to files flashburn has deleted show up as modify/delete conflicts. Keep them deleted with `git rm <path>`. This applies to the Nix flake and checks, the macOS CI, Caligula's README images, and the macOS code: `native/darwin/`, `build.rs`, `src/native.rs` and `src/facade/escalation/darwin.rs`.
 - flashburn has also removed the `#[cfg(target_os = "macos")]` branches from files it shares with Caligula (`src/util/device.rs`, `src/util/legacy_io/`, `src/herder_daemon/writer_process.rs`, `src/facade/escalation/mod.rs`) and the macOS-only dependencies from `Cargo.toml`. If a merge brings macOS branches or dependencies back, remove them again; the `#[cfg(target_os = "linux")]` attributes are kept on purpose so these files stay close to upstream.
 - Upstream uses the name `caligula` throughout. After a merge, search for new occurrences in code, messages and file names that should say `flashburn`.
 - Try the wizard and `flashburn burn` against a scratch file (see above) before merging to `main`, and note the upstream commit or version in `CHANGELOG.md`.
