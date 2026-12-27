@@ -506,9 +506,30 @@ Use `flashburn burn` for prompts and scripting.
 
 ## How to install
 
-flashburn is not packaged anywhere yet. Build it from source; you need a
-stable Rust toolchain with support for the 2024 edition (Rust 1.85 or newer)
-and a C compiler:
+### Arch Linux
+
+flashburn is in the AUR as
+[`flashburn`](https://aur.archlinux.org/packages/flashburn). Install it with
+an AUR helper:
+
+```sh
+paru -S flashburn      # or: yay -S flashburn
+```
+
+or by hand:
+
+```sh
+git clone https://aur.archlinux.org/flashburn.git
+cd flashburn
+makepkg -si
+```
+
+The package builds flashburn from source on your machine.
+
+### From source
+
+On any other distribution, build it yourself. You need a stable Rust toolchain
+with support for the 2024 edition (Rust 1.85 or newer) and a C compiler:
 
 ```sh
 git clone https://github.com/enemyrpg/flashburn
@@ -517,13 +538,10 @@ cargo build --release
 # the binary is at target/release/flashburn
 ```
 
-Copy the binary to a directory on your `PATH`, for example
-`~/.local/bin`. Start it as your normal user; it asks for root itself when the
-drive requires it (see [Root access](#root-access)).
+Copy the binary to a directory on your `PATH`, for example `~/.local/bin`.
 
-The scripts for building an Arch Linux (AUR) package live in
-[packaging/aur](./packaging/aur). They have not been used to publish a
-flashburn package yet.
+However you installed it, start flashburn as your normal user; it asks for
+root itself when the drive requires it (see [Root access](#root-access)).
 
 ### Platform support
 
